@@ -1,0 +1,19 @@
+{
+  "files": {
+    "includes": [
+      "apps/**/*.ts",
+      "apps/**/*.tsx",
+      "apps/**/*.css",
+      "packages/**/*.ts",
+      "packages/**/*.mjs",
+      "tests/**/*.mjs",
+      "!!**/.wxt",
+      "!!**/.output",
+      "!!**/dist",
+      "!!**/node_modules",
+      "!!**/target"
+    ]
+  },
+  "formatter": { "indentStyle": "space" },
+  "javascript": { "formatter": { "quoteStyle": "single" } }
+}

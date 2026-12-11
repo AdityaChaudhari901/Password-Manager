@@ -1,0 +1,64 @@
+{
+  "requests": {
+    "valid": [
+      {"version": 1, "id": "request-id", "op": "status", "payload": {}},
+      {"version": 1, "id": "probe_2", "op": "ping", "payload": {}}
+    ],
+    "invalid": [
+      {"version": 1, "id": 2, "op": "ping", "payload": {}},
+      {"version": 1, "id": "", "op": "ping", "payload": {}},
+      {"version": 1, "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "op": "ping", "payload": {}},
+      {"version": 1, "id": "é", "op": "ping", "payload": {}},
+      {"version": 1, "id": "id\n", "op": "ping", "payload": {}},
+      {"version": 1, "id": "id", "op": "release", "payload": {}},
+      {"version": 1, "id": "id", "op": "ping", "payload": { "extra": true }},
+      {"version": 1, "id": "id", "op": "ping", "payload": null},
+      {"version": 1, "id": "id", "op": "ping", "payload": []},
+      {"version": 1, "id": "id", "op": "ping", "payload": {}, "extra": true},
+      {"version": 1, "id": "id", "op": "ping"},
+      null,
+      [1, "id", "ping", {}],
+      []
+    ],
+    "mismatch": [
+      {"version": 2, "id": "id", "op": "ping", "payload": {}}
+    ]
+  },
+  "responses": {
+    "valid": [
+      {"version": 1, "id": "request-id", "ok": true, "result": "synthetic"},
+      {"version": 1, "id": "probe_2", "ok": true, "result": "pong"}
+    ],
+    "invalid": [
+      {"version": 1, "id": "id", "ok": true, "result": "unlocked"},
+      {"version": 1, "id": "id", "ok": true, "result": "pong", "pid": 12},
+      {"version": 1, "id": "id", "ok": false, "result": "pong"},
+      {"version": 1, "id": "id", "ok": 1, "result": "pong"},
+      {"version": 1, "id": "id", "ok": true, "error": { "code": "VAULT_LOCKED", "message": "Unlock the vault to continue." }},
+      {"version": 1, "id": "id", "ok": false, "error": { "code": "UNKNOWN", "message": "Unexpected error." }},
+      {"version": 1, "id": "id", "ok": false, "error": { "code": "VAULT_LOCKED", "message": "Synthetic internal details." }},
+      {"version": 1, "id": "id", "ok": false, "error": ["VAULT_LOCKED", "Unlock the vault to continue."]},
+      {"version": 1, "id": "id", "ok": false, "error": { "code": "VAULT_LOCKED", "message": "Unlock the vault to continue.", "extra": true }},
+      {"version": 1, "id": "id", "ok": false, "error": { "code": "VAULT_LOCKED", "message": "Unlock the vault to continue." }, "result": "pong"},
+      null,
+      [1, "id", true, "pong"],
+      []
+    ],
+    "mismatch": [
+      {"version": 2, "id": "id", "ok": true, "result": "pong"}
+    ]
+  },
+  "errors": {
+    "HOST_UNAVAILABLE": "The native host is unavailable.",
+    "PROTOCOL_MISMATCH": "The protocol version is unsupported.",
+    "VAULT_LOCKED": "Unlock the vault to continue.",
+    "UNAUTHORIZED": "The request is not authorized.",
+    "ORIGIN_MISMATCH": "The origin does not match.",
+    "STALE_CONTEXT": "The browser context has changed.",
+    "INVALID_INPUT": "The request is invalid.",
+    "CONFLICT": "The record has changed.",
+    "INTEGRITY_FAILURE": "The integrity check failed.",
+    "IO_FAILURE": "The operation could not be completed.",
+    "RATE_LIMITED": "Try again later."
+  }
+}

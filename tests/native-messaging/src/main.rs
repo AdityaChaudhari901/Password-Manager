@@ -1,0 +1,127 @@
+use std::io::{self, Read, Write};
+
+use serde::Deserialize;
+use serde_json::json;
+
+const MAX_FRAME: usize = 1024;
+const VERSION: u32 = 1;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    version: u32,
+    id: u32,
+    op: Operation,
+    #[serde(rename = "payload")]
+    _payload: EmptyPayload,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Operation {
+    Ping,
+    Status,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyPayload {}
+
+fn main() -> io::Result<()> {
+    run(io::stdin().lock(), io::stdout().lock())
+}
+
+fn run(mut input: impl Read, mut output: impl Write) -> io::Result<()> {
+    loop {
+        let mut prefix = [0; 4];
+        match input.read_exact(&mut prefix[..1]) {
+            Ok(()) => input.read_exact(&mut prefix[1..])?,
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        let length = u32::from_ne_bytes(prefix) as usize;
+        if !(1..=MAX_FRAME).contains(&length) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid frame size",
+            ));
+        }
+
+        let mut body = [0; MAX_FRAME];
+        input.read_exact(&mut body[..length])?;
+        let request: Request = serde_json::from_slice(&body[..length])
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid probe request"))?;
+        if request.version != VERSION {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsupported probe version",
+            ));
+        }
+        let result = match request.op {
+            Operation::Ping => "pong",
+            Operation::Status => "synthetic",
+        };
+        let reply = serde_json::to_vec(&json!({
+            "version": VERSION, "id": request.id, "ok": true, "result": result,
+            "pid": std::process::id(),
+        }))?;
+        output.write_all(&(reply.len() as u32).to_ne_bytes())?;
+        output.write_all(&reply)?;
+        output.flush()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn frame(body: &[u8]) -> Vec<u8> {
+        let mut bytes = (body.len() as u32).to_ne_bytes().to_vec();
+        bytes.extend(body);
+        bytes
+    }
+
+    #[test]
+    fn replies_to_ping_and_status_on_one_stream() -> io::Result<()> {
+        let mut input = frame(br#"{"version":1,"id":1,"op":"ping","payload":{}}"#);
+        input.extend(frame(br#"{"version":1,"id":2,"op":"status","payload":{}}"#));
+        let mut output = Vec::new();
+        run(input.as_slice(), &mut output)?;
+
+        let mut output = output.as_slice();
+        for (id, result) in [(1, "pong"), (2, "synthetic")] {
+            let mut prefix = [0; 4];
+            output.read_exact(&mut prefix)?;
+            let (body, remaining) = output.split_at(u32::from_ne_bytes(prefix) as usize);
+            assert_eq!(
+                serde_json::from_slice::<Value>(body)?,
+                json!({"version":1, "id":id, "ok":true, "result":result, "pid":std::process::id()})
+            );
+            output = remaining;
+        }
+        assert!(output.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_requests_without_replying() {
+        let mut truncated = frame(b"{}");
+        truncated.pop();
+        for input in [
+            vec![1, 0],
+            truncated,
+            0_u32.to_ne_bytes().to_vec(),
+            1025_u32.to_ne_bytes().to_vec(),
+            frame(b"invalid JSON"),
+            frame(br#"{"version":2,"id":1,"op":"ping","payload":{}}"#),
+            frame(br#"{"version":1,"id":1,"op":"unknown","payload":{}}"#),
+            frame(br#"{"version":1,"id":1,"op":"status","payload":{"extra":true}}"#),
+            frame(br#"{"version":1,"id":1,"op":"ping","payload":{},"extra":true}"#),
+        ] {
+            let mut output = Vec::new();
+            assert!(run(input.as_slice(), &mut output).is_err());
+            assert!(output.is_empty());
+        }
+    }
+}

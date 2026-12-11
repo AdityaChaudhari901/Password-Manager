@@ -1,0 +1,27 @@
+# M2.2 SQLCipher storage review
+
+**Status** — The repository user approved this design for synthetic M2.2 implementation. [Implementation contract](../IMPLEMENTATION.md#5-threat-model-and-mandatory-security-requirements) · [Key-wrap contract](KEY_WRAP_REVIEW.md)
+
+## Vault selection and file pairing
+
+- The trusted native caller selects a typed 16-byte vault ID independently of the files. Resolve its canonical UUID name beneath the platform-owned, access-restricted `vaults` root. The repository derives the fixed filenames from that root and ID. The public `key.wrap` file holds the exact 109-byte M2.1 envelope beside `vault.db`. This basename describes the binary format while keeping the per-vault layout from the plan.
+- Resolve paths under the trusted root and require regular files. Reject symlinks and Windows reparse points in the managed path, including during creation. Require one link per managed file so a migration copy cannot share the live database's file identity. Verify the platform-specific protections using disposable directories before connecting the storage API to native UI. [Windows file information](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-by_handle_file_information)
+- Read at most 110 bytes from `key.wrap` and require exactly 109. Pass the selected vault ID directly to M2.1 for unwrap. Read the same 16-byte ID from an encrypted singleton `vault_identity` row. The repository writes this ID only at creation. Verify the row after authenticated page reads and before exposing credential operations or migrating the schema. The ID is the physical vault identity and is independent of the logical `vaults` rows.
+- The three-way check rejects mixed pairs and complete pairs from another vault even when both databases use the same fixture key. A valid older pair from the same vault can still pass. Rollback detection against that attack is outside M2.2 and remains a documented risk. [Threat model](THREAT_MODEL.md#residual-risks-and-review-gates)
+
+## Open, create and migrate
+
+| Operation | Proposed contract |
+| --- | --- |
+| Key and validate | Keep the existing bundled SQLCipher and OpenSSL build. On a fresh connection, pass SQLCipher's `x'<64 hex digits>'` raw-key literal to `sqlite3_key` through a small reviewed Rust FFI wrapper. Encode it in a guarded buffer and clear it after the call. Verify the build's version and active cipher status, HMAC, and zero-byte plaintext header before using database contents. Check encrypted page integrity, SQLite structure and foreign keys, then verify the identity and schema. For this pinned library, `cipher_integrity_check` reports failures as rows, so accept only a successful query with zero rows. [Zetetic SQLCipher API](https://www.zetetic.net/sqlcipher/sqlcipher-api/) |
+| Open existing | Validate through a read-only connection without `CREATE`, then reopen without `CREATE` under exclusive application ownership and revalidate before exposing the repository. The pinned connection policy keeps foreign keys on, temporary storage in memory and rollback journaling in `DELETE` mode. Reject a missing file, invalid pair, unknown schema or state requiring recovery. Interrupted-transaction recovery requires separate verification before supporting it. [SQLite PRAGMAs](https://www.sqlite.org/pragma.html) |
+| Create new | Create a fresh pair in a protected sibling staging directory, initialize the schema and identity in one transaction, then close, flush and reopen to verify it. Publish the directory with same-filesystem, no-replace semantics. A failed or interrupted create leaves any existing pair untouched. Establish platform-specific no-replace and durability behavior before production integration. |
+| Migrate existing | Keep ordered schema migrations and the `schema_migrations` ledger inside SQLCipher. Check the existing identity and supported schema before writes. Require a verified encrypted pre-migration copy under exclusive app ownership before applying an upgrade. Apply migration DDL and the ledger write in a transaction and verify before commit. Reject future versions and refuse migration when the pre-migration copy cannot be verified. Initial schema creation has no prior vault to back up. |
+
+Use parameterized queries and typed Rust repository methods for create, update, delete, bounded listing and exact origin lookup. Use revisions for update and delete conflicts. Keep password-bearing values out of list and search results and out of diagnostics. IPC and client release authorization belong to later milestones.
+
+## Acceptance evidence required for implementation
+
+- Reopen a fresh encrypted synthetic pair. Reject missing, truncated, wrong-passphrase, swapped-wrapper, swapped-database, same-key/different-ID, future-schema and corrupt cases. Verify that rejected opens preserve the original pair and that no plaintext database is created.
+- Check the database header and live rollback journal for synthetic sentinels. Verify rollback and test collision and interrupted creation in disposable directories. Exercise a versioned upgrade on an older synthetic fixture, including rollback after injected migration failure and refusal when the encrypted pre-migration copy is missing or invalid.
+- Exercise revision conflicts, origin canonicalization, bounded search and pagination, and metadata-only list/search output. Verify the code's format, Clippy and workspace tests with fresh command output.

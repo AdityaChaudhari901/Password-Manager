@@ -1,0 +1,33 @@
+name: Foundation checks
+on: pull_request
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '26.14.0'
+          package-manager-cache: false
+      - name: Prepare pinned pnpm
+        shell: pwsh
+        run: |
+          $pin = (Get-Content -Raw package.json | ConvertFrom-Json).packageManager
+          $tools = Join-Path $env:RUNNER_TEMP 'foundation-tools'
+          npm install --prefix $tools --ignore-scripts --no-audit --no-fund $pin
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Join-Path $tools 'node_modules/.bin' >> $env:GITHUB_PATH
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: cargo fmt --all -- --check
+      - run: pnpm build
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked

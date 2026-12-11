@@ -1,0 +1,11 @@
+[workspace]
+members = [
+  "apps/desktop/src-tauri",
+  "crates/crypto-core",
+  "crates/password-generator",
+  "crates/protocol",
+  "crates/vault-core",
+  "tests/native-messaging",
+  "tests/sqlcipher",
+]
+resolver = "3"

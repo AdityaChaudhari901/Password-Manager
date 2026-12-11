@@ -1,0 +1,9 @@
+[package]
+name = "password-manager-password-generator"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+getrandom = "=0.4.4"
+zeroize = { version = "=1.9.2", features = ["alloc"] }

@@ -1,0 +1,18 @@
+[package]
+name = "password-manager-vault-core"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+password-manager-crypto-core = { path = "../crypto-core" }
+getrandom = "=0.4.4"
+hkdf = "=0.13.0"
+hmac = { version = "=0.13.0", features = ["zeroize"] }
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled-sqlcipher-vendored-openssl"] }
+sha2 = { version = "=0.11.3", features = ["zeroize"] }
+tempfile = "=3.27.0"
+url = "=2.5.9"
+uuid = "=1.29.3"
+windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem"] }
+zeroize = "=1.9.2"

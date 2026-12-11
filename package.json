@@ -1,0 +1,22 @@
+{
+  "name": "password-manager",
+  "private": true,
+  "packageManager": "pnpm@11.28.13",
+  "scripts": {
+    "dev:fixtures": "node tests/fixtures/server.mjs",
+    "dev:extension": "pnpm --filter browser-extension dev",
+    "dev:desktop": "pnpm --filter desktop tauri dev",
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "typecheck": "pnpm -r typecheck",
+    "test": "node --test tests/fixtures/*.test.mjs packages/types/protocol.test.mjs",
+    "test:e2e": "node tests/e2e/edge-fill.mjs",
+    "build": "pnpm --filter browser-extension build && pnpm --filter desktop tauri build --no-bundle -- --locked"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10"
+  },
+  "engines": {
+    "node": "26.x"
+  }
+}

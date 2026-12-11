@@ -1,0 +1,23 @@
+{
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "@wxt-dev/module-react": "1.2.2",
+    "wxt": "0.21.5"
+  },
+  "name": "browser-extension",
+  "scripts": {
+    "dev": "wxt --host 127.0.0.1",
+    "build": "wxt build",
+    "typecheck": "wxt prepare && tsc --noEmit"
+  }
+}

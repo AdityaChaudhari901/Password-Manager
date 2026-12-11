@@ -1,0 +1,379 @@
+# Development progress
+
+## M0.1 — Workspace foundation, 2026-12-08
+
+**Status** — Manifests and documentation implemented. Node and Git checks verified. Native workspace verification is blocked on pnpm and Cargo. M0 remains in progress.
+
+The initial `git status --short --branch` reported `main...origin/main`, a modified README, and untracked AGENTS.md, DESIGN.md, IMPLEMENTATION.md, PRODUCT.md and START_CODEX.md. README.md was the only tracked file. The planning files were preserved and the existing README was updated in place.
+
+### Scope and acceptance
+
+- Establish a private, dependency-free pnpm root for the Section 7 app and package paths. Pin pnpm to 11.28.13 and target the locally available Node major. Compatibility with the future app toolchains still needs testing.
+- Establish a virtual Cargo workspace with resolver 3 and an explicit empty member list. Add the first member and pin the Rust toolchain when a real target can be checked. Generate lockfiles with their respective tools.
+- Check that Git ignores representative local outputs and sensitive artifacts while allowing manifests, lockfiles and fixture source. Use path names only.
+- Document the usable commands, missing tools and next task. There is no application behavior, build target or test suite in this slice.
+
+### Tool inventory
+
+| Probe | Result |
+| --- | --- |
+| `[Environment]::OSVersion.VersionString`, `[Environment]::Is64BitOperatingSystem` | Microsoft Windows NT 10.0.26300.0, 64-bit |
+| `$PSVersionTable.PSVersion.ToString()` | 5.1.26100.9818 |
+| `git --version` | git version 2.56.1.windows.2 |
+| `node --version`, `npm.cmd --version` | v26.14.0, 11.21.3 |
+| `codex.cmd --version` | codex-cli 0.174.0 |
+| PowerShell `Get-Command` | pnpm, Corepack, rustup, rustc and cargo unavailable on PATH. cl, msbuild, cmake and sqlcipher also unavailable on PATH. Windows native build prerequisites remain unverified. |
+| `npm.cmd cache ls pnpm` | Exit 1, EPERM reading the npm cache index. Cache contents unknown. |
+
+### Verification
+
+| Check | Observed result |
+| --- | --- |
+| `node -p "require('./package.json').packageManager"` | Exit 0, `pnpm@11.28.13` |
+| Node strict assertions on the loaded manifest | Exit 0. Private root, exact pnpm pin, Node 26.x engine, absent dependency and devDependency lists. |
+| `Get-Content pnpm-workspace.yaml,Cargo.toml` | Exit 0. Reviewed the two package globs, empty Cargo member list and resolver value. Native parser checks pending. |
+| `git check-ignore -v -- <path>`, once per ignored path below | All 13 returned exit 0 and identified a repository ignore rule. |
+| `git check-ignore -q -- <path>`, once per trackable path below | All six returned exit 1 (eligible for tracking). |
+| `git diff --check` | Exit 0 for the tracked README diff. Git issued an LF-to-CRLF working-copy notice. |
+
+Ignored probes: `node_modules/a`, `target/debug/a`, `apps/browser-extension/.output/a`, `.env.local`, `vaults/example/key.json`, `example.db-wal`, `example.db-shm`, `example.db-journal`, `backups/example`, `example.key`, `example.pfx`, `test-profiles/example`, `example.dmp`.
+
+Trackable probes: `Cargo.toml`, `package.json`, `pnpm-workspace.yaml`, `Cargo.lock`, `pnpm-lock.yaml`, `tests/fixtures/login.html`.
+
+### Handoff
+
+When the tools are available, check root discovery with `pnpm -w exec node -p "process.cwd()"` and inspect Cargo's workspace root and members with `cargo metadata --offline --no-deps --format-version 1`. Neither command ran in this session. Dependency resolution, lockfile generation and app builds remain unverified.
+
+**Next after review — M0.2** (not started). Draft the threat model and data flow, document the SQLCipher, single vault service and trusted authorization decisions, and define the dependency and license policy.
+
+## M0.2 — Security design documentation, 2026-12-08
+
+**Status** — Drafts complete and awaiting human review. The M0.1 workspace verification blocker persists. This documentation task required neither pnpm nor Cargo.
+
+- [Threat model](THREAT_MODEL.md) traces unlock, selection, fill, save and backup across the browser, adapter, native service and local storage. Seven abuse cases identify expected controls, future synthetic checks and the milestone responsible for evidence.
+- [ADR 001 and dependency policy](DECISIONS.md) record the three baseline architecture decisions, rejected alternatives, consequences, and how dependency provenance and license obligations will be reviewed.
+
+| Verification | Result |
+| --- | --- |
+| `Get-Command pnpm,cargo,rustup -ErrorAction SilentlyContinue` | No commands resolved on PATH. |
+| Compared the drafts with implementation sections 4–6, 8, 10, 15 and the M0.2 backlog entry | Found all three required decisions, the data flow, residual risks, review gates and dependency/license policy. |
+| PowerShell link-target and trailing-whitespace checks on both new drafts | Exit 0. All four relative links resolved and neither draft contained trailing whitespace. |
+| `git diff --check` | Exit 0 for the tracked diff, with the existing README line-ending notice. |
+
+Negative security tests are specified for later milestones. Runtime behavior and security controls remain untested. Review the documented boundaries before dependent security work. Next planned task after review is M0.3, the WXT/Tauri scaffolds, controlled fixtures and CI setup. Its pnpm and Rust build checks still require the missing toolchains.
+
+## M0.3 — Application shells and fixture infrastructure, 2026-12-08
+
+**Status** — Extension and desktop frontend built. Fixture tests and workspace checks passed. Windows native build and execution are blocked on the MSVC linker. The Windows pull-request workflow is present locally and has not run remotely.
+
+The popup and desktop window are separate React/TypeScript entry points labeled for synthetic testing. The popup requests zero permissions. The Tauri shell declares an explicit CSP, restricts navigation to the Windows app origin or its debug development server, and registers no application IPC commands. Native enforcement still needs a working Windows build. Two static loopback fixtures cover login and signup. The server reads only these files, rejects submissions and does not log request data. No native host, vault or credential flow was added.
+
+### Dependency choices
+
+- The popup follows the [WXT React starter](https://github.com/wxt-dev/wxt/tree/main/templates/react). WXT 0.21.5 and its React module 1.2.2 supply the MV3 build. The desktop scaffold derives from the [official Tauri generator](https://github.com/tauri-apps/create-tauri-app) 4.6.2, including its development icon. The starter greeting command and opener plugin were omitted.
+- Both apps pin React and React DOM 19.3.1, their type declarations, Vite 8.4.1 and TypeScript 7.0.2. The desktop uses the Vite React plugin 6.3.1 and Tauri CLI 2.13.0. The only direct Rust crates are Tauri 2.13.0 and tauri-build 2.8.0. The lockfiles record transitive resolutions for both workspaces.
+- Biome 2.6.10 supplies lint and formatting. Node's HTTP server and test runner cover fixtures. Registry metadata listed MIT for the web stack, Apache-2.0 for TypeScript, and MIT or Apache-2.0 for Biome and the Tauri packages. A local manifest check matched exact versions and found license declarations for all 17 direct JavaScript dependency entries across the three workspace manifests. Release notices and the full transitive license/advisory review remain outstanding.
+- The first pnpm resolution automatically exempted Vite 8.4.2 from its minimum release age. That exception was removed, Vite was pinned to 8.4.1 and strict release-age handling was enabled. The final workspace has no age exclusions. Dependency lifecycle scripts were disabled throughout.
+
+### Local verification
+
+pnpm 11.28.13 and the official Rust 1.100.1 components were obtained in project-specific temporary directories. Rust archive hashes matched the official channel manifest. Tool paths were set for the verification processes only. M0.1's pending workspace discovery and lockfile checks now have evidence.
+
+| Command or check | Actual result |
+| --- | --- |
+| `pnpm -w exec node -p "process.cwd()"` | Exit 0, repository root. pnpm install recognized three workspace projects. |
+| `pnpm install --offline --frozen-lockfile --ignore-scripts` with the populated temporary store | Exit 0, already up to date. |
+| `cargo generate-lockfile`, then `cargo metadata --locked --offline --no-deps --format-version 1` | Exit 0. Cargo locked 405 packages and identified the single desktop workspace member. |
+| `pnpm lint`, `pnpm typecheck` | Both exit 0. Biome checked seven files. Both app type checks completed. An earlier lint run identified formatting in biome.json, corrected before the final run. |
+| `node --test tests/fixtures/server.test.mjs`, then `pnpm test` | Initial run exited 1 with the server module missing. Final run passed all three HTTP tests, zero skipped. Verified IPv4 loopback binding, both fixture routes, form-action policy, POST 405 and unknown route 404. |
+| `pnpm --filter browser-extension build` and generated manifest assertions | Exit 0. Chrome MV3 popup emitted. No permissions, optional permissions, host permissions, content scripts or external messaging declarations. Manual browser loading remains unverified. |
+| Edge 158.0.4370.61 headless, new synthetic profile, unpacked build and popup DOM check | Browser and check exited 0. React rendered the heading and synthetic-testing notice from the extension URL. External name resolution was disabled. The first PowerShell probe stopped on an Edge background diagnostic, so the repeat check read stdout and the process exit code directly. |
+| `pnpm --filter desktop build`, `cargo fmt --all -- --check` | Both exit 0. Desktop web assets emitted and Rust formatting passed. |
+| `pnpm build`, `cargo test --workspace --locked --quiet` with Cargo offline | Both exit 1. Windows compilation stopped at missing `link.exe` while linking dependency build scripts. The native executable and Rust tests did not run. Clippy was not run locally. |
+| `git diff --check` and `git check-ignore -v` on generated outputs | Exit 0. Existing README line-ending notice. Extension output, desktop dist, Cargo target and node_modules are ignored. |
+
+**Next task remains M0.3 verification.** On Windows with the Visual Studio C++ toolset, Windows SDK and WebView2, run the native build, Clippy and Rust tests, then launch the desktop shell. The Edge smoke check covered the extension popup. M0.4 (the SQLCipher feasibility spike) has not started. M0.2's human security review remains open.
+
+### M0.3 verification follow-up, 2026-12-09
+
+- With temporary pnpm 11.28.13 and Rust 1.100.1, `pnpm build` rebuilt the Chrome MV3 extension and desktop frontend. The command exited 1 during native dependency compilation because Rust could not find `link.exe`. Compiling a standalone `fn main() {}` with the same compiler also exited 1 with the same error, isolating the blocker to the local toolchain.
+- The Visual Studio installer probe, usual Visual Studio and Windows SDK directories, and checked machine registry entries returned no installation. WebView2 158.0.4370.61 was present. The supported Windows build still needs the Microsoft C++ Build Tools with Desktop development with C++ and a Windows SDK. [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows)
+- Fresh `pnpm lint`, `pnpm typecheck`, `pnpm test` and `cargo fmt --all -- --check` all exited 0. Seven files passed lint, both app type checks completed and all three fixture tests passed. Native build, Clippy, Rust tests and desktop launch remain open. M0.4 remains pending.
+
+### M0.3 Windows verification completed, 2026-12-09
+
+**Status** — Verified locally on Windows. The pull-request workflow has yet to run remotely.
+
+Installed Microsoft Visual Studio Build Tools 2022 17.14.46 with the x64/x86 C++ toolset and Windows SDK 10.0.26100. The Microsoft-signed bootstrapper returned 1602 on the first attempt. The elevated retry completed with exit 0. A minimal Rust executable compiled and ran with MSVC linker 14.44.35230.0.
+
+After the linker was available, compilation exposed an incomplete temporary Cargo source cache and a Tauri type-inference error. Rebuilt the cache from the existing crate archives and verified the affected archive against its lockfile checksum. Specified the unit configuration type for the navigation plugin. The navigation policy and dependency pins were preserved. The pinned Clippy 0.1.100 archive matched the official Rust manifest checksum.
+
+| Check | Final result |
+| --- | --- |
+| `pnpm build` with Cargo offline | Exit 0. Built the Chrome MV3 extension, the desktop frontend and `target/release/desktop.exe`. |
+| Desktop launch and WebView2 smoke check | Exit 0. The development window rendered the synthetic-testing notice in a fresh temporary WebView2 profile. External name resolution was disabled. |
+| `cargo fmt --all -- --check` | Exit 0. |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | Exit 0 with no warnings. |
+| `cargo test --workspace --locked` | Exit 0. Built and ran the test harness with zero Rust test cases. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test` | All exit 0. Seven files passed lint, both app type checks passed and all three fixture tests passed. |
+| Generated extension manifest assertions | Exit 0. MV3 with zero permissions, host permissions or content scripts and no external messaging declaration. |
+
+**Next task — M0.4.** Verify SQLCipher on Windows using only synthetic data. M0.2's human security review remains open.
+
+## M0.4 — SQLCipher feasibility, 2026-12-09
+
+**Status** — Verified locally on Windows x64 (MSVC).
+
+The test-only Cargo member uses rusqlite with bundled SQLCipher and vendored OpenSSL. The desktop application does not depend on the probe.
+
+Cargo resolved the workspace lockfile through the crates.io CloudFront index after the default endpoint timed out. The added archives and the previously unfetched `pkg-config` archive matched their Cargo.lock checksums. The Windows build uses the existing MSVC toolset and a checksum-verified temporary native Perl 5.44.0. The first Strawberry Perl download stalled. No Perl installation or Cargo registry configuration was added to the system.
+
+The first compile reached the expected missing test helper error (E0583). With the helper in place, `cargo test -p sqlcipher-probe --offline --locked -- --nocapture` exited 0 with one test passed. It reported **SQLCipher 4.20.0 Community** and **OpenSSL 3.6.3**. The test reopened the synthetic database with the correct raw key, rejected the wrong key and no key with `NotADatabase`, and verified that the rejected reads left the file unchanged. The file had neither the plain SQLite header nor the synthetic sentinel bytes. The wrong-key attempt produced the expected SQLCipher HMAC diagnostic.
+
+MSVC's `dumpbin /dependents` confirmed the probe imports no SQLCipher, SQLite or OpenSSL DLLs. The debug link emitted MSVC LNK4099 for the vendored OpenSSL debug-symbol database (`ossl_static.pdb`). Linking and execution succeeded. The spike used the standard bundled build with `OPENSSL_RUST_USE_NASM=0`. The [decision record](DECISIONS.md) documents the pinned dependencies and license review.
+
+`cargo fmt --all -- --check`, `cargo test --workspace --locked` and `cargo clippy --workspace --all-targets --locked -- -D warnings` all exited 0 with Cargo offline. The workspace ran one Rust test, with zero failures. `cargo tree -p desktop --offline --locked` excluded the probe, rusqlite, SQLCipher and openssl-sys. `pnpm test` passed all three loopback fixture tests. `git diff --check` exited 0 with the existing README line-ending notice.
+
+**Next task — M0.5.** Verify native messaging with harmless ping/status payloads. Production vault and IPC security design still require human review.
+
+## M0.5 — Native messaging feasibility, 2026-12-09
+
+**Status** — Verified locally with Edge 158.0.4370.61 on Windows x64. The [Windows service IPC draft](NATIVE_IPC.md) awaits human security review.
+
+The isolated Cargo binary uses the serde and serde_json versions already present in the lockfile. It reads 32-bit native-endian length prefixes, bounds requests at 1,024 bytes, and accepts only versioned synthetic `ping` and `status` messages with empty payloads. The PID in the probe response lets the smoke test observe process lifecycle. Standard output contains only framed responses. Malformed requests terminate the probe with an error and no reply.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test -p native-messaging-probe --offline` before the handler | Exit 101. Both new tests failed as expected due to absent replies and validation. |
+| `cargo test -p native-messaging-probe --offline --locked` and `cargo build -p native-messaging-probe --offline --locked` | Both exit 0. Two framed requests succeeded on one stream. Nine malformed or unsupported inputs were rejected without a reply. |
+| `node tests/native-messaging/edge-smoke.mjs` | Exit 0. A listed extension received both replies from one live host. Disconnect stopped that process. A second, unlisted extension received the browser's access rejection. After the runner removed its temporary Edge HKCU entry, the listed extension received a host-unavailable error. The fresh browser profile was removed. Chrome-specific registration remains unverified. |
+| `cargo fmt --all -- --check`, `cargo test --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings` with Cargo offline | All exit 0. Three Rust tests passed. The SQLCipher test link repeated its known LNK4099 vendored OpenSSL debug-symbol warning. |
+| `pnpm lint`, `pnpm test`, `pnpm typecheck`, `pnpm --filter browser-extension build` | All exit 0. Eight files checked by Biome, three fixture tests passed, both app type checks passed, and the product extension build declared zero permissions. |
+
+The browser allowlist result covers the browser-launched fixture only. Windows service and client authentication remain open design decisions, including peer identity, server verification, enrollment and revocation. See the [threat model](THREAT_MODEL.md) and [Edge native messaging documentation](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging).
+
+**Next task — M0.6.** Define and test shared protocol types and errors with synthetic fixtures. Secret-bearing IPC remains gated on human review.
+
+## M0.6 — Shared protocol contract, 2026-12-09
+
+**Status** — Verified locally on Windows. The M0 foundation and feasibility checks have local evidence. Remote CI and Chrome-specific host registration remain unverified.
+
+Added the Rust `password-manager-protocol` crate and TypeScript `@password-manager/types` package. They model version 1 synthetic `ping` and `status` calls, successful replies and the 11 documented error codes. Both validate exact object shapes and string correlation IDs. The Rust decoder also rejects malformed UTF-8/JSON, duplicate fields and bodies over 1,024 bytes. The TypeScript checks consume browser-decoded objects. The M0.5 binary remains a separate lifecycle probe with numeric IDs and a PID. [Contract scope](NATIVE_IPC.md)
+
+The same fixture corpus exercises both implementations with four successful envelopes, all 11 fixed error replies, 27 malformed shapes and two unsupported-version messages. An intermediate Rust run exposed Serde's acceptance of positional arrays. The final decoder requires objects at the envelope and nested payload boundaries. The Rust byte tests verify the exact limit by padding a valid message.
+
+| Check | Observed result |
+| --- | --- |
+| `node --test packages/types/protocol.test.mjs` and `cargo test -p password-manager-protocol` before validators | Exit 1 and 101 respectively. The valid request and reply cases failed with the stubs in each language. |
+| `pnpm install --offline --frozen-lockfile --ignore-scripts` with the populated store | Exit 0. Four workspace projects, including the new types package. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test` | All exit 0. Ten files passed lint, three packages passed type checking and all five tests passed. |
+| `cargo fmt --all -- --check`, `cargo test --workspace --locked --quiet`, `cargo clippy --workspace --all-targets --locked -- -D warnings` with Cargo offline | All exit 0. Six Rust tests passed. The SQLCipher test link repeated its known OpenSSL debug-symbol warning. |
+
+**Next planned task — M1.1.** Review site permission and enrollment boundaries, then implement permission and onboarding controls for explicit synthetic site enablement. Production IPC and real-data use remain subject to the existing review gates.
+
+## M1.1 — Synthetic site permission controls
+
+**Status** — Verified locally with Edge 158.0.4370.61 on Windows. The trusted popup supports explicit access, revocation, blocking and unblocking for the fixed synthetic origin. Browser consent and the saved mode are both required for enablement. Unblocking leaves the fixture disabled. The [permission decision](DECISIONS.md) records the scope.
+
+| Check | Observed result |
+| --- | --- |
+| `node --test tests/fixtures/site-access.test.mjs` before the implementation | Exit 1. All five cases failed against the stubs. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test` | All exit 0. Biome checked 14 files, three packages type-checked and all 10 tests passed. Cases cover missing or declined grants, exact fixture URLs, revocation, denylist precedence and failed preference writes. |
+| `pnpm --filter browser-extension build --mode development`, `pnpm build` | Both exit 0. The development manifest declares `storage` and one optional host permission for `http://127.0.0.1:4174/*`. The standard manifest has zero permissions and its bundle omits the fixture code. Both builds disallow incognito and declare no content scripts. The locked native desktop build succeeded. |
+| Edge smoke checks in disposable profiles | Exit 0. At 280 px in light mode and 336 px in dark mode there was no horizontal overflow. Tab reached Enable access with visible focus. Block persisted across reload, and Unblock returned to disabled. Visible Edge granted port 4174, kept port 4175 denied and revoked the grant on Disable access. Both temporary profiles were removed. |
+
+The Impeccable context launcher could not create its engine cache. The popup used the checked-in product and design guidance and was inspected in the isolated Edge runs. Chrome and screen-reader checks remain open.
+
+**Next task — M1.2.** Add the detector, classifier and inline launcher for enabled synthetic fixtures. Review any new browser capability before introducing it.
+
+## M1.2 — Synthetic form detection and account selector
+
+**Status** — Verified locally in Edge 158.0.4370.61 on Windows. The development extension classifies form metadata, observes changes and places a keyboard-accessible launcher beside a visible password field on the two explicitly enabled loopback fixtures. The launcher opens the browser toolbar popup, where the sample account can be selected. Detection reads field metadata and geometry. Selecting the sample leaves the form values intact. The [registration decision](DECISIONS.md#m12--development-detector-registration) records the scope of the development permission.
+
+| Check | Observed result |
+| --- | --- |
+| `node --test tests/fixtures/form-classifier.test.mjs` before the classifier | Exit 1. Both new tests failed against the stub. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test` | All exit 0. Biome checked 21 files, three packages passed type checking and all 12 tests passed. The classifier cases include hidden, one-time-code, unrelated and ambiguous fields. |
+| `pnpm --filter browser-extension build --mode development`, `pnpm --filter browser-extension build` | Both exit 0. Generated manifest assertions confirmed that only development declares `storage`, `scripting` and the single optional loopback host. Neither build declares required host permissions or static content scripts. The standard bundle omits the worker, detector and fixture selector. |
+| Disposable Edge smoke test | Exit 0. Confirmed explicit enablement, exact route registration, hidden and dynamically replaced fields, launcher removal on leaving the fixture route and recovery on Back, no launcher on port 4175, the launcher name and button role in the accessibility tree, a 336 CSS px toolbar popup, sample selection without field changes, and launcher and registration removal after blocking. The launcher did not overlap the fixture submit button. |
+
+The browser test exercised top-level fixtures and one same-document history transition. Chrome, screen-reader use and broader dynamic layout and performance coverage remain open. The synthetic launcher uses the committed Navigation API event to recheck the route after history changes. [Navigation event reference](https://developer.mozilla.org/en-US/docs/Web/API/Navigation/currententrychange_event)
+
+**Next task — M1.3.** Review the origin and document authorization boundary before adding explicit synthetic fill and negative end-to-end checks. Production credential release remains subject to human security review.
+
+## M1.3 — Explicit synthetic fill
+
+**Status** — Verified locally in disposable Edge 158.0.4370.61 on Windows using synthetic fixtures.
+
+The development toolbar popup offers **Fill sample login** on the exact synthetic login page. One-use approval is scoped to the popup document, active tab and verified browser document for up to 30 seconds. The isolated script checks the original form and field elements, current visibility and submission destinations before it writes the sample. Signup stays detection-only. The [decision record](DECISIONS.md#m13--explicit-synthetic-fill) describes the boundary and the existing optional grant.
+
+| Check | Observed result |
+| --- | --- |
+| `node --test tests/fixtures/fill-policy.test.mjs` against the policy stubs | Exit 1 with all three tests failing as expected. A follow-up scheme regression also failed before the HTTP destination check. |
+| Popup context regression | The new policy test failed with exit 1 before the fix. Edge supplied the extension ID and popup URL but omitted the sender document ID. The fix binds approvals to a unique browser-reported popup context and rejects ambiguous or mismatched contexts. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test` | All exit 0. Biome checked 25 files, three packages passed type checking and all 16 tests passed. |
+| `pnpm --filter browser-extension build --mode development`, `pnpm --filter browser-extension build` | Both exit 0. Generated manifest and bundle assertions confirmed the existing single optional loopback grant and exclusion of the sample and fill path from the standard build. |
+| Edge DOM integration check | Exit 0. The bundled fill module wrote only the two sample fields, dispatched two input events and did not submit. It refused hidden, disabled, offscreen and replaced fields, a cross-origin action, and a cross-origin override on an associated image submit control. |
+| `pnpm test:e2e` | Exit 0 with the normal loopback grant in a fresh Edge profile. The toolbar filled both sample fields without submitting, ignored a scripted click and refused an ordinary extension tab's request. It rejected hidden, offscreen and replaced fields, cross-origin form actions and submitter overrides, same-URL reload, approval replay and a blocked site. The fixture on port 4175 had no launcher and stayed empty. The runner removed the disposable profile. |
+
+The first live run exposed the missing popup sender document ID. Later runs exposed a race in reopening the popup and timed out waiting for the optional loopback grant. The successful run exercised the popup-context fix and the updated runner's launcher and popup-close checks. Chrome verification remains open.
+
+**Next task — M1.4.** Build the popup/options, generator, lock and host status states, and save-confirmation UI with synthetic entries. Real-data use and production credential release still require their separate human review.
+
+## M1.4 — Synthetic popup, options and save preview
+
+**Status** — Verified locally in disposable Edge 158.0.4370.61 on Windows, 2026-12-10.
+
+The development popup includes a masked password generator and a timed save/update preview for the bundled sample account. Extension Options controls simulated ready, locked, host-unavailable and host-incompatible states and the fixture's save-prompt preference. The worker checks simulated readiness at both fill steps. The standard build excludes the development options and preview tools. [Decision record](DECISIONS.md#m14--development-preview-tools)
+
+| Check | Observed result |
+| --- | --- |
+| `node --test tests/fixtures/preview-tools.test.mjs` | The six preview tests failed against the stubs. A seventh regression failed before limiting Options writes to edited fields. The final workspace run passed all seven. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test` | All exit 0. Biome checked 31 files, three packages passed type checking and all 23 tests passed. |
+| `pnpm --filter browser-extension build --mode development`, `pnpm build` | Both exit 0. The default shell could not find Cargo. The retry used the installed Visual Studio x64 developer command prompt and the pinned temporary Rust toolchain with Cargo offline. The root build produced the standard extension and `target/release/desktop.exe`. Manifest and bundle assertions passed without additional extension permissions. |
+| `pnpm test:e2e` | Exit 0 after normal loopback consent. Verified masking, reveal and clear, preview cancellation, save and update, simulated lock and host states, and that a stale Options tab cannot undo **Never for this site**. Storage contained only the three fixture preference keys. The existing explicit-fill and negative fixture cases still passed. |
+| Edge visual and keyboard check | Exit 0. The 280 px dark popup and 760 px light Options view had no horizontal overflow. Tab reached Options with a visible focus outline. The disposable profiles and captures were removed. |
+
+Impeccable's context loader exited 127 because its engine cache was unavailable. The repository's product and design guidance, screenshots and browser checks were used directly. Generation and save/update remain development previews. Chrome and full screen-reader verification remain open.
+
+**Next task — M1.5.** Verify SPA and dynamic-form behavior, broaden accessibility checks, measure detection performance and record unsupported scenarios.
+
+## M1.5 — Browser fixture regressions and accessibility
+
+**Status** — The Edge fixture suite passed on Windows with Edge 158.0.4370.61, 2026-12-10. Validation in installed Chrome and a live screen reader remains open.
+
+Added repeatable checks for same-document route departure and Back, field replacement and relabelling, native dialogs, stale authorizations, keyboard activation and popup accessibility. Fixed launcher placement and updates inside ordinary native dialogs and restored focus when a save review closes. [Decision record](DECISIONS.md#m15--dynamic-fixture-launcher-and-save-review-focus)
+
+| Check | Observed result |
+| --- | --- |
+| `pnpm test:e2e` before the fixes | Exit 1. Relabelling alone and opening a native dialog failed to show a usable launcher. Opening and dismissing save review also lost focus. A separate test assertion required a 2 CSS px focus outline; Edge reported a visible solid 1.6 px outline under forced colors, so the final check tests for a visible outline. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test`, development extension build | All exit 0. Biome checked 32 files, three packages type-checked, and all 23 unit and fixture tests passed. |
+| `pnpm build` | Exit 0 using the installed x64 MSVC developer shell and Cargo offline. Earlier attempts found incomplete extracted sources for `alloc-no-stdlib` and `alloc-stdlib`. Rebuilding in a fresh temporary Cargo cache from the existing index and archives produced the standard extension and `target/release/desktop.exe`. Dependency pins remained unchanged. |
+| Generated manifest and bundle checks | Exit 0. The development build kept the single optional loopback grant. The standard build excluded fixture scripts, sample data and developer options. |
+| `pnpm test:e2e` in Edge | Exit 0 after normal loopback consent. All new SPA, modal, keyboard and focus checks passed. An approval did not survive departure and Back, or fill a form behind a modal. The existing origin, hidden-field, replay and blocked-site cases still passed. Chromium's accessibility tree exposed the launcher name, button role and focus. The popup reflowed at 280 CSS px and 200% text size, with visible focus under forced colors and reduced motion. Sampled light/dark text contrast was at least 6.23:1 and the focus token contrast at least 6.05:1. |
+| `pnpm test:e2e --chrome` | Exit 1 in installed Chrome 159.0.8154.59. The disposable profile opened the extensions page and timed out after 120 seconds without observing the unpacked extension. The fixture suite did not run in Chrome. |
+| Detection latency | **72.5 ms p95**, **76.4 ms max** over 20 local Edge reloads with an enabled fixture. An in-page observer timed form availability to visible launcher. The sample met the 200 ms p95 target for this warm local scenario. |
+
+| Scenario | Current coverage or limit |
+| --- | --- |
+| Top-level fixture routes | Detection is limited to the enabled exact loopback fixture. The bundled sample fills `/login` only. Ordinary native dialogs can host their own launcher. |
+| Iframes and shadow roots | Both open and closed shadow-root forms and a same-origin nested fixture were observed without a launcher. Runtime script registration remains top-level only. |
+| Other form layouts | Multi-step forms, ambiguous fields and forms beyond the existing scan limits remain unsupported. Transformed dialogs fall outside the verified placement model because the launcher uses viewport coordinates. In-place edits to existing label text nodes may need a subsequent observed mutation. |
+| Platform and assistive technology | The browser accessibility tree and keyboard checks do not cover speech output. Framework-controlled inputs, real sites and cold-worker timing were outside this fixture run. |
+
+The Impeccable context loader exited 127 before audit tooling could run. The checks above use the repository's design guidance and direct browser observations. The developer browser suite supports the normal manual Chrome Load unpacked path. [Chrome extension testing guidance](https://developer.chrome.com/blog/extension-news-june-2025)
+
+**Next planned task — M2.1.** Review the approved cryptography and key-lifecycle design before starting the vault core. Remaining Chrome and screen-reader evidence is tracked above.
+
+## M2.1 — Vault key wrapping review
+
+**Status** — The repository user approved the storage threat model and key-wrap design for synthetic M2.1 implementation under [IMPLEMENTATION.md §22](../IMPLEMENTATION.md#22-phase-wise-plugin-execution-overlay). Independent assessment remains required for real-data use and release.
+
+The [review record](KEY_WRAP_REVIEW.md) covers the v1 envelope, authenticated fields, vault-identity binding, input and KDF bounds, libraries, and synthetic acceptance tests. During preparation, an isolated Rust harness fetched the candidate archives into the temporary Cargo cache and then tested them offline.
+
+| Check | Observed result |
+| --- | --- |
+| Review document check | Exit 0. Confirmed contiguous fields through byte 109, the 61-byte associated-data boundary and the local implementation-plan link. |
+| Synthetic primitive check with Node 26.14.0 | Exit 0. Matched the RFC 9106 §5.3 Argon2id vector. The AES-256-GCM round trip passed and both altered associated data and an altered tag were rejected. This was a reference check of the installed runtime. [RFC 9106 test vector](https://www.rfc-editor.org/rfc/rfc9106.html#section-5.3) |
+| `cargo test -p sqlcipher-probe --offline --locked -- --nocapture` | Exit 0, one test passed. SQLCipher 4.20.0 Community with OpenSSL 3.6.3 reopened the synthetic database with the correct key. Wrong-key and unkeyed reads were rejected without modifying the file. The known vendored OpenSSL `LNK4099` debug-symbol warning and the expected wrong-key HMAC diagnostic reappeared. |
+| `cargo metadata --offline --locked --no-deps --format-version 1` and `cargo fmt --all -- --check` | Both exit 0 with Cargo and Rust 1.100.1. Offline metadata listed four workspace members. |
+| Local KDF timing reference | Exit 0. Node 26.14.0 ran 12 timed synthetic Argon2id derivations after one warm-up at the proposed 64 MiB, three passes, one lane profile. Median **375.6 ms**, maximum **450.1 ms**. |
+| `node --test tests/fixtures/crypto-primitives.test.mjs`, `pnpm lint`, `pnpm test` | All exit 0. The three new Node checks verify the public Argon2id and AES-256-GCM fixtures and reject alterations to associated data, ciphertext or tag. Biome checked 33 files and all 26 workspace tests passed. [Public vector fixtures](../tests/fixtures/crypto-primitives.json) |
+| Isolated Rust harness, `cargo test --offline --locked` | Exit 0, two tests passed on Windows x64 MSVC with Rust 1.100.1. Argon2 0.6.0 matched the RFC 9106 vector. AES-GCM 0.11.1 matched NIST example 5 and rejected changes to associated data, ciphertext and tag. The harness used a separate temporary manifest and lockfile. Cargo metadata reported MIT or Apache-2.0 licensing and Rust 1.85 minimum for both crates and zeroize 1.9.2. |
+| Temporary Rust benchmark, `cargo build --release --offline --example kdf_timing`, `kdf_timing.exe`, `cargo test --release --offline --locked` | All exit 0 on Windows x64 MSVC with Rust 1.100.1 and an Intel Core i5-11400H. Both published-vector tests passed in release mode. With 12 timed derivations per path, alternating their order after warm-up, the library-owned buffer measured **116.2 ms median**, **143.1 ms max**. The caller-owned buffer with zeroization measured **128.8 ms median**, **232.0 ms max**. Every timed result matched the synthetic reference. The buffer was exactly **64 MiB** and the benchmark process reached **68.86 MiB** peak working set across both paths. Vault unlock timing and memory on other hardware remain open. |
+
+## M2.1 — Vault key wrapping
+
+**Status** — Implemented and verified on Windows x64 MSVC with Rust 1.100.1 using synthetic inputs, 2026-12-10.
+
+The standalone `password-manager-crypto-core` workspace crate uses OS randomness for the database key, salt and nonce. Argon2id derives the wrapping key from the exact bounded UTF-8 input. AES-256-GCM authenticates the full 61-byte header before the core returns the database key. Fixed-length and version-1 parameter checks run before derivation. The core uses zeroization guards for its key buffers and Argon2 work memory.
+
+| Check | Observed result |
+| --- | --- |
+| Red run, `cargo test -p password-manager-crypto-core --lib --release --offline` against stubs | Exit 101, six expected failures. Two authentication tests accepted the stub's unconditional error. |
+| Independent v1 vector, Node 26.14.0 | Exit 0. Node generated a 109-byte record with explicit big-endian KDF parameters, salt, nonce, a 32-byte wrapped key and a 16-byte tag. The Rust wrap and unwrap tests both matched that fixture using a passphrase with whitespace, Unicode and an embedded NUL. |
+| `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` | Both exit 0. The initial crate Clippy check exited 101 on the fixed-size chunk iterator. The typed four-byte slice change passed workspace Clippy and preserved the independent v1 vector. |
+| `cargo test -p password-manager-crypto-core --release --offline --locked` | Exit 0, all 10 tests passed. Covered published vectors, wrong passphrase, altered authenticated fields and tag, rejected vault IDs and parameter bounds before derivation, and entropy failure. |
+| `cargo test --workspace --offline --locked` | Exit 0 on the final rerun, 16 tests passed, including 10 crypto-core tests, two native-messaging tests, three protocol tests and the SQLCipher probe. The probe emitted the existing `LNK4099` OpenSSL debug-symbol warning and expected wrong-key diagnostics. |
+| `pnpm lint` and `pnpm test` | Both exit 0. Biome checked 33 files and all 26 TypeScript and fixture tests passed. |
+| `pnpm typecheck` | Exit 0 for the three TypeScript packages after adding the existing temporary pnpm shim to the process PATH. The direct Node invocation exited 1 because its nested script could not find pnpm. |
+| Dependency review | Offline locked Cargo resolution succeeded. The four direct pinned crates list MIT or Apache-2.0 licensing. RustSec lists the previously identified AES-GCM issue as patched for the pinned version. A full advisory scan remains open because neither `cargo-audit` nor `cargo-deny` was available locally. [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2023-0096.html) |
+
+Read-only agent review found no blocking issue for synthetic use. The trailing-byte regression now uses an otherwise valid envelope. The review recorded Argon2 library-local stack temporaries without explicit cleanup as a limitation for independent security review.
+
+**Next task — M2.2.** Establish how the selected vault provides the expected ID, review the metadata and database pairing design, then build the SQLCipher repository and its schema, migrations and encryption checks with synthetic records.
+
+## M2.2 — SQLCipher storage review
+
+**Status** — SQLCipher API behavior verified on Windows x64 MSVC with Rust 1.100.1, 2026-12-10. The repository user approved the [storage design](VAULT_STORAGE_REVIEW.md) for synthetic M2.2 implementation.
+
+The draft binds the selected vault ID to both the wrapper and an encrypted database identity row. It defines separate open and create flows, rollback journaling, and a verified encrypted copy before migration. A matching older pair for the same vault can still pass the identity checks. The current changes are documentation and disposable synthetic probes.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test -p sqlcipher-probe --offline --locked -- --nocapture` | Exit 0, three tests passed on SQLCipher 4.20.0 Community with OpenSSL 3.6.3. The raw-key C API interoperated with the existing PRAGMA-based reader. The clean database passed the structure and encrypted-page checks. A changed data page yielded an integrity report without modifying the file on validation. The live rollback journal contained a page image but no plaintext sentinel, and rollback restored the original value. |
+| Probe retries | The initial compile exited 101 because rusqlite does not decode `usize` directly. The next run exited 101 because the pinned SQLCipher returned text for cipher status and page size. The probe now checks the exact text for cipher status and parses cipher page size. The final workspace run also verified inactive status on an unkeyed handle and zero plaintext header bytes on a keyed one. |
+| `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` | Both exit 0. |
+| `cargo test --workspace --offline --locked` | Exit 0, all 18 tests passed, including all three SQLCipher probe cases. The existing OpenSSL `LNK4099` debug-symbol warning and expected wrong-key HMAC diagnostics remained. |
+
+## M2.2 — Encrypted vault repository
+
+**Status** — Implemented and verified with synthetic data on Windows x64 MSVC and Rust 1.100.1, 2026-12-10.
+
+The Windows `password-manager-vault-core` crate uses SQLCipher for staged vault creation, verified opens, credential changes and bounded metadata search. Vault publication refuses replacement at the filesystem operation. Opening matches the selected ID against the wrapper and encrypted identity record and takes an application ownership lock. Search canonicalizes HTTPS origins and never projects the password or notes columns. Revision checks stop stale updates and deletes from overwriting newer changes.
+
+Fresh vaults apply schema versions 1 and 2 together. An older vault can upgrade only after verification of an independent encrypted copy. The schema index and version ledger update are committed together. The review identified shared file identity and an HTTPS parser edge case. The repository now rejects multiply linked files and userinfo, including when `://` occurs later in malformed input. [Storage design](VAULT_STORAGE_REVIEW.md)
+
+| Check | Observed result |
+| --- | --- |
+| Test-first runs, `cargo test -p password-manager-vault-core --offline` and locked reruns | Exit 101 on missing create/open behavior, on missing credential operations, and on missing migration behavior. The read-only review regressions each failed before the fix: an NTFS hard link passed as an independent copy, and an unusual HTTPS input bypassed userinfo rejection. |
+| `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` | Both exit 0. |
+| `cargo test --workspace --offline --locked` | Exit 0, 29 tests passed. All 11 vault-core tests passed, including missing and mismatched files, wrong passphrases, corruption, pending recovery, encrypted journal inspection, no-replace publication, exact origin matching, revision conflicts, and migration rollback after an injected version-ledger failure. The final run also verified retry with an existing unchanged encrypted copy. The known OpenSSL `LNK4099` debug-symbol warning remained. |
+| `pnpm lint` and `pnpm test` | Both exit 0. Biome checked 33 files and all 26 JavaScript tests passed. |
+| Pinned dependency manifests | The registry versions were already resolved by the workspace. The new crate pins rusqlite, tempfile, url, uuid, windows-sys, getrandom and zeroize. Their direct licenses are MIT or Apache-2.0. The existing SQLCipher and OpenSSL redistribution terms remain in the decision record. A full advisory scan is still open. |
+
+The native integration must provision the access-restricted Windows app-data root and verify reparse-point handling on supported configurations. Cooperating writers use the ownership lock. Legacy pair rollback, power-loss durability and recovery of an interrupted transaction remain outside this verification. The repository uses synthetic data and stays disconnected from the desktop and browser.
+
+**Next task — M2.3.** Review the native vault session lifecycle, then implement lock and unlock, inactivity behavior, master-passphrase change and secure generation with synthetic fixtures.
+
+## M2.3 — Vault lifecycle and password generation
+
+**Status** — Implemented and verified end to end in the standalone Windows x64 Rust core with synthetic vaults, 2026-12-11.
+
+The user authorized the [native lifecycle contract](VAULT_LIFECYCLE_REVIEW.md) for synthetic end-to-end verification. `vault-core` now owns a single selected session with background expiry, bounded authentication delay and synchronized lock and result publication. Successful interactive credential operations refresh the deadline. An in-flight read or unlock loses its result if lock wins. A write that has already committed can report its nonsecret outcome after lock. Existing revision checks still apply.
+
+Passphrase changes authenticate the current wrapper and validate the live database. The new wrapper is flushed, checked against that same database, and replaced on the same filesystem while exclusive ownership is held. The change preserves `vault.db`, checks the outcome by reading the wrapper back, and locks the session after a successful or indeterminate change. The standalone generator follows the existing 12–128 character rules, obtains OS entropy and clears its owned output buffer on drop.
+
+| Check | Observed result |
+| --- | --- |
+| Test-first generator and session runs | The generator run exited 101 with six expected stub failures. The initial session run exited 101 with three expected failures for missing unlock, delay and passphrase-change behavior. The focused locked reruns then passed all six generator tests and all three initial session tests. |
+| Windows Cargo cache and retry | The first workspace attempts exited 101 because six locked archives had incomplete extracted sources in the temporary cache. Restored them from existing archives after matching `Cargo.lock` checksums. Offline Windows metadata resolution then passed. The first final test rerun hit `LNK1104` when the previous test process still held the vault test executable. Retried sequentially. |
+| `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` | Both exit 0 on the final source. |
+| `cargo test --workspace --offline --locked` | Exit 0, all 45 Rust tests passed, including 10 lifecycle tests and six generator tests. The tests exercised background expiry without status polling, lock races, capped passphrase delay, real Windows sharing denial, successful replacement with unchanged database bytes, and pre-/post-publication failure handling. The known vendored OpenSSL `LNK4099` debug-symbol warnings and expected synthetic wrong-key diagnostics remained. |
+| `pnpm lint` and `pnpm test` | Both exit 0. Biome checked 33 files and all 26 JavaScript tests passed. |
+
+Read-only reviews checked generator sampling and lifecycle ordering. The lifecycle fix drops revoked connections and ownership handles under the session mutex before admitting another operation. Standalone synthetic tests inject native lock and suspend events. Windows event delivery into the app, power-loss durability and independent security review still require evidence before real-data use.
+
+**Next task — M2.4.** Review encrypted backup and staged restore before implementing them with synthetic vaults.
+
+## M2.4 — Authenticated backup and staged restore
+
+**Status** — Implemented and verified on Windows x64 with synthetic vaults, 2026-12-11.
+
+The repository user approved the [backup and restore contract](BACKUP_RESTORE_REVIEW.md) for synthetic development. The Windows vault core exports a bounded `.pmbk` file from a quiesced SQLCipher database and its wrapper. The v1 authentication tag covers the header, exact wrapper and database ciphertext. The writer verifies the archive through the restore reader before publishing a new file without replacement.
+
+Restore validates the complete archive and the SQLCipher identity in private staging. Existing-vault previews require a locked native session, retain exclusive selection ownership and expire after five minutes. Lock revokes the preview. Confirmation switches the selection to the verified generation while preserving the old encrypted pair. Missing selection metadata alongside retained generations fails closed. Ordinary vault open, create and upgrade use the selection guard.
+
+| Check | Observed result |
+| --- | --- |
+| Quiesced-copy and Windows replacement probes | Both passed in the initial locked workspace run. An independent encrypted fixture copy opened while a subsequent edit stayed in the source. A sharing-denied selection replacement left the original pointer in place. |
+| Registry dependency resolution | The offline fetch exited 101 before HKDF and HMAC were cached. The sandboxed registry request could not connect. The approved registry fetch exited 0 and added only HKDF and HMAC 0.13.0 to the existing RustCrypto graph. Both declare MIT or Apache-2.0. SHA-256 reuses the existing 0.11.3 pin. |
+| Test-first and interoperability checks | All three backup stubs failed with exit 101 before the archive and restore implementation. Node 26.14.0 independently generated the published-format fixture header and its HKDF/HMAC tag for a synthetic key and payload. The Rust test uses those exact expected bytes. |
+| `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` | Both exit 0. The initial Clippy run exited 101 on a redundant forwarding closure, which was replaced with the function itself. |
+| `cargo test --workspace --offline --locked` | Exit 0, all 56 Rust tests passed, including nine archive and restore tests and two storage substrate probes. Tested cross-install round-trip, tamper rejection including a same-DEK wrapper substitution, no plaintext sentinel in the archive or staging, preview revocation and expiry, injected disk-full and migration failures, Windows sharing denial, and fail-closed restart selection. Existing OpenSSL debug-symbol warnings remained. |
+| `cargo test -p password-manager-vault-core --offline --locked -- backup::tests::encrypted_archive_round_trips_and_refuses_to_overwrite_a_backup --exact` | Exit 0 on the final source after the Clippy fix, one cross-install round-trip passed. |
+| `pnpm lint` and `pnpm test` | Both exit 0. Biome checked 33 files and all 26 JavaScript tests passed. |
+
+Production integration must provision or verify the Windows ACL of the backup destination and app data root. Power-loss and crash recovery, a full dependency advisory scan and independent security review remain open. The filesystem and cryptographic checks in this task cover disposable synthetic vaults only.
+
+**Next task — M2.5.** Extend fault-injection and resilience evidence for corruption, concurrent access, disk-full behavior, interrupted writes and data leakage on synthetic vaults.

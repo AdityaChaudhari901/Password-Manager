@@ -1,0 +1,55 @@
+# Initial threat model
+
+**M0.2 review draft · Windows desktop and Chrome/Edge.** This models the proposed system. Runtime evidence begins with controlled synthetic fixtures and feasibility checks. The security contract is in [IMPLEMENTATION.md](../IMPLEMENTATION.md), sections 4–6, 8, 10 and 15.
+
+## Where data crosses a boundary
+
+```mermaid
+flowchart LR
+    Page["Untrusted page DOM"] --- Content["Isolated content script"]
+    Content -->|Open selector| BG["Extension background"]
+    UI["Trusted extension popup or page"] <-->|Origin, choices, consent| BG
+    BG <-->|Local native messaging| Host["Browser-launched adapter"]
+    Host <-->|Protected per-user IPC| Service["Rust vault service"]
+    Desktop["Local desktop UI"] <-->|Narrow Tauri commands| Service
+    Service <-->|Encrypted records and wrapped-key metadata| Vault[(Local vault)]
+    Service <-->|Explicit backup or staged restore| Backup[(Encrypted backup)]
+    BG -->|One selected login after checks| Content
+    Content -->|Fill visible fields| Page
+```
+
+| Flow | Authority and lifetime |
+| --- | --- |
+| Unlock and lock | The user unlocks through trusted desktop UI. Rust validates the wrapper, database and schema before granting a session. Lock closes connections, clears keys and caches as far as possible, and revokes authorizations across clients. The worker queries status again after reconnecting. |
+| Detect and select | Site permission permits inspecting form structure. Detection reads no field values. The inline icon opens trusted UI. The background obtains sender, tab, frame, document and normalized HTTPS origin from browser APIs. Only the trusted selector receives the minimum matching account metadata. |
+| Fill | Trusted selection binds a one-use, expiring authorization to the session, context, operation and selected item. The service checks the session and item origin. The background rechecks navigation before delivery. The content script rechecks document, form action and visible editable fields immediately before filling. The user submits. |
+| Save or update | For the initial manual save flow, read only the relevant visible fields into short-lived memory. Trusted UI displays the verified origin and asks for confirmation. The service checks the current revision before writing. Cancel, expiry, lock, tab closure, incompatible navigation or worker loss discards the candidate. |
+| Backup and restore | Trusted native UI requests an encrypted snapshot with matching wrapped-key metadata. Restore validates it in separate protected staging. Only a verified, confirmed restore can replace the live vault atomically. Recovery requires a usable backup and its passphrase. |
+
+Assets include the passphrase, keys, records, backups, browsing domains, account metadata, pending save candidates and release authorizations. The browser is authoritative for page context. The native service depends on the enrolled extension for that context. A filled value becomes readable to its destination site.
+
+## Abuse cases and planned evidence
+
+Each row is a future synthetic check. Security tests have yet to run.
+
+| Boundary and threat | Expected control and negative check | Evidence due |
+| --- | --- | --- |
+| Stolen files or substituted key metadata | Require active SQLCipher, authenticated key unwrap and integrity validation. Check cipher version, reject wrong keys, swapped metadata and malformed KDF parameters, preserve existing files on failure, and check database, sidecars and backups for plaintext sentinels. Offline guessing remains possible. | M0.4 cipher spike, M2 vault tests |
+| Phishing, spoofed page UI or changed form | Require trusted confirmation on the exact scheme, normalized host and effective port in the current top-level document. Refuse a sibling domain, changed port, cross-origin frame or form action, detached or hidden field, or navigation between selection and fill. A page click alone cannot authorize release. | M1 fixtures, M3 integration |
+| Forged native caller, replay or stale worker | Browser host allowlist plus protected local IPC, reviewed enrollment and scoped sessions. Reject unknown peers, malformed or oversized messages, expired or reused grants and release after lock or disconnect. Test two browser clients against the same lock state. | M0.5 harmless ping and design review, M3 integration |
+| Unwanted capture or overwrite | Check that cancel, worker restart and timeout discard a candidate. Check that a stale revision leaves the saved record intact. Inspect extension storage and diagnostics for synthetic sentinels. | M1 synthetic UX, M3 save integration |
+| Compromised desktop view | Restrict Tauri capabilities to intended operations and deny remote navigation. Check that the view cannot invoke arbitrary shell, file or SQL operations, dump records, or reveal an item while locked. | M3 desktop integration |
+| Corrupt backup, interrupted restore or lost device | Reject tampering, mismatched metadata, unsafe archive paths and excessive sizes before touching the live vault. Simulate interrupted restore and disk-full writes. Check that the prior vault still opens. Loss of the only passphrase or all usable copies can be permanent. | M2 backup and resilience |
+| Diagnostic leaks or compromised dependency | Keep secrets and browsing metadata out of logs, crash uploads and CI artifacts. Verify core journeys offline and inspect bundled code, dependency changes and install scripts under the [dependency policy](DECISIONS.md). | M0.3 CI setup, M3 offline checks, M7 release evidence |
+
+## Residual risks and review gates
+
+A compromised OS, browser, keyboard or same-user process can observe secrets during use. Clipboard history, paging, external backups and SSD behavior limit erasure guarantees. A stolen encrypted backup remains subject to offline guessing even when interactive unlock attempts are rate limited.
+
+The repository user approved the [M2.1 key-wrap contract](KEY_WRAP_REVIEW.md) and [M2.2 storage design](VAULT_STORAGE_REVIEW.md) for standalone synthetic implementation. The selected ID must match both the wrapper and the encrypted database identity. A valid older pair for the same ID can still pass. The storage checks rely on an access-restricted application root and cooperating writers. Before integration, verify root ACL provisioning and path behavior on supported Windows configurations. Human review remains pending for recovery, enrollment and peer authentication, and credential capture and release. M0.5 exercises only harmless status traffic. Mobile and sync require their own threat reviews before implementation. Real credentials and public release require independent assessment, remediation and explicit human authorization.
+
+The repository user authorized the [M2.3 lifecycle contract](VAULT_LIFECYCLE_REVIEW.md) for synthetic implementation. The standalone native owner serializes revocation and result publication. Offline guesses and complete rollback of an older matching pair remain possible. Platform notification delivery, power-loss durability and client integration require separate evidence.
+
+The repository user approved the [M2.4 recovery contract](BACKUP_RESTORE_REVIEW.md) for synthetic implementation. The format authenticates the complete backup pair. Activation retains the prior encrypted generation and requires a current verified preview. A valid older backup remains restorable with its passphrase and explicit confirmation. Production Windows ACL provisioning and restart durability remain review requirements.
+
+See the [Windows service IPC design draft](NATIVE_IPC.md) for enrollment questions and the checks required before secret-bearing integration.

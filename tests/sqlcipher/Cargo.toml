@@ -1,0 +1,13 @@
+[package]
+name = "sqlcipher-probe"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[[test]]
+name = "sqlcipher"
+path = "sqlcipher.rs"
+
+[dev-dependencies]
+rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled-sqlcipher-vendored-openssl"] }
+tempfile = "=3.27.0"

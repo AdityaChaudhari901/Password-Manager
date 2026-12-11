@@ -1,0 +1,9 @@
+{
+  "name": "@password-manager/types",
+  "private": true,
+  "version": "0.0.1",
+  "type": "module",
+  "exports": "./protocol.ts",
+  "scripts": { "typecheck": "tsc --noEmit" },
+  "devDependencies": { "typescript": "7.0.2" }
+}

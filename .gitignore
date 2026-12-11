@@ -1,0 +1,54 @@
+# Workspace and build output
+node_modules/
+.pnpm-store/
+target/
+/apps/desktop/src-tauri/gen/
+dist/
+.wxt/
+.output/
+coverage/
+test-results/
+playwright-report/
+
+# Machine-local settings and diagnostics
+.env
+.env.*
+.vs/
+/settings.json
+/runtime/
+*.log
+*.dmp
+*.mdmp
+test-profiles/
+browser-profiles/
+
+# Vaults, wrapped keys, database sidecars and backups
+vaults/
+key.json
+key.wrap
+.vault-stage-*/
+.generations-*/
+.active-*
+.selection-*.lock
+.owner
+*.vault
+*.kdbx
+*.pmbk
+*.pmbk-*
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+backups/
+*.backup
+*.bak
+
+# Private keys and signing material
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore

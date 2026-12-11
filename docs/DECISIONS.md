@@ -1,0 +1,64 @@
+# Architecture decisions
+
+## ADR 001 — Local vault ownership and credential authorization
+
+**Status** — M0.2 draft for human review. Records the architecture selected in [IMPLEMENTATION.md](../IMPLEMENTATION.md), sections 4–6 and 8. Feasibility and security evidence remain outstanding.
+
+| Decision | Alternative considered | Consequence and evidence required |
+| --- | --- | --- |
+| Use SQLCipher as the sole production vault. Keep the database key wrapped as specified in section 5.2. | Plaintext SQLite exposes records on a copied disk. A second browser database adds another store to secure and reconcile. | A missing cipher blocks vault operations. M0.4 must demonstrate active encryption, successful access with the correct synthetic key and rejection with a wrong key. M2 covers key lifecycle and recovery. |
+| One per-user Rust service owns keys, database connections, sessions and lock state. Browser-launched adapters route bounded, versioned requests. The desktop view uses narrowly scoped commands. | An unlocked vault per browser connection could retain access after another client locks. A general localhost API adds an unnecessary network entry point. | Service loss fails closed across clients. The browser host allowlist alone cannot authenticate a local process. Enrollment and protected IPC require a separate reviewed design before secret-bearing operations. |
+| Authorize sensitive selection and save in a trusted extension popup/page or native UI. Unlock through trusted native UI. The inline page icon may request the selector. | A selector or unlock prompt inside page content can be imitated or overlaid by the site. Styling isolation cannot establish user consent. | The background must validate browser context twice, and the service must enforce scoped authorization. A navigated document or replayed grant must fail even after a legitimate selection. |
+
+The [threat model](THREAT_MODEL.md) identifies residual risks and negative checks. This record grants no implementation or release approval for unresolved security designs.
+
+## M1.1 — Development fixture permission
+
+The approved localhost fixture exception uses the optional Chromium match `http://127.0.0.1:4174/*` in development mode. The browser grants access only on an explicit popup request. A stored synthetic site mode and current browser grant are both required for enablement. Blocking takes precedence and attempts revocation. Unblocking leaves the site disabled. The single preference describes a fixed test fixture and contains no browsing history or form data. The standard build omits the fixture entry point and all permission declarations. [Chromium match patterns](https://developer.chrome.com/docs/extensions/develop/concepts/match-patterns)
+
+## M1.2 — Development detector registration
+
+The development manifest uses Chromium's `scripting` API with the existing optional fixture host grant. The worker registers the detector for the fixture's two exact routes and top-level documents only when explicit site enablement is effective. It unregisters the detector when access is disabled or revoked. The standard build excludes the worker, script and permission. The inline launcher can request the trusted popup. The same sender check restricts that request to a fixture document in the active tab. [Chromium scripting API](https://developer.chrome.com/docs/extensions/reference/api/scripting)
+
+## M1.3 — Explicit synthetic fill
+
+The development toolbar popup is the only approval surface for the bundled sample login. It uses the existing fixture permission and `scripting` capability to identify the active top-level login document. A short-lived in-memory approval binds the popup document, active tab, verified URL and browser document ID to that sample and is consumed before delivery. The isolated script remembers the intended form and field elements, invalidates the snapshot on navigation, and rechecks them and the submission destination before writing the two sample values. Signup remains detection-only. This fixture route uses no native IPC or persisted fill state. [Chromium scripting API](https://developer.chrome.com/docs/extensions/reference/api/scripting)
+
+Edge can omit the sender document ID for a toolbar popup. The worker verifies the sender extension and exact popup URL, rejects ordinary tab senders, and binds the approval to one browser-reported popup context. When the sender document ID is present, it must match that context. Missing or ambiguous popup contexts fail closed. [Chromium runtime contexts](https://developer.chrome.com/docs/extensions/reference/api/runtime#method-getContexts)
+
+## M1.4 — Development preview tools
+
+The popup and extension options simulate vault and host status for the existing loopback fixture. Only the selected simulation and the fixed fixture's save-prompt preference are written to local extension settings. Options writes only edited preferences so an older tab cannot restore a disabled save prompt by changing the simulation. The background checks simulated readiness before preparing and committing a sample fill. Save and update are previews of a bundled sample, gated on the enabled fixture, and expire after 30 seconds or when the popup closes. The extension-local generator uses Web Crypto and rejection sampling. Its output stays in the trusted popup until it is cleared or closed. The standard build excludes the developer options and sample tools. [Web Crypto random values](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/getRandomValues)
+
+## M1.5 — Dynamic fixture launcher and save-review focus
+
+The launcher observes changes to the metadata used for detection and follows its field into an open native dialog. The launcher remains a request to open the browser toolbar popup. Save reviews move focus to their heading and restore it to the review trigger on dismissal. These changes apply to the existing development fixtures and leave the fill authorization checks in place.
+
+## M2.1 — Vault key wrapping
+
+The repository user approved the [v1 key-wrap design](KEY_WRAP_REVIEW.md) and storage threat model for synthetic M2.1 implementation. The standalone Rust core compares the envelope with the caller's expected vault ID before derivation and also authenticates that ID as associated data. Pin the tested primitives and use caller-owned Argon2 work memory guarded by `Zeroizing`. M2.2 must establish the expected ID source for selected vaults and verify the database identity before granting access.
+
+## M2.2 — SQLCipher storage review
+
+The repository user approved the [storage design](VAULT_STORAGE_REVIEW.md) for synthetic implementation. A typed vault ID from trusted native selection must match both the fixed binary key-wrap file and the encrypted physical-identity row. The design specifies separate open and create flows, encrypted journaling and a verified pre-migration copy. Windows publication uses a same-volume move without replacement. An application lock file serializes cooperating native repository instances. Platform app-data root resolution and ACL provisioning stay at the native integration boundary.
+
+## M2.3 — Native lifecycle review and password generator
+
+The repository user authorized [M2.3 lifecycle and passphrase changes](VAULT_LIFECYCLE_REVIEW.md) for synthetic implementation and end-to-end verification. Use one synchronized ordering point for lock, authentication admission and result publication. Verify a staged wrapper against the current encrypted database before replacing the original. The standalone generator follows the existing section 8.6 character groups, lengths and rejection sampling with the pinned `getrandom` and `zeroize` crates.
+
+## M2.4 — Backup and restore review
+
+The repository user approved the [backup and restore contract](BACKUP_RESTORE_REVIEW.md) for synthetic implementation. Use RustCrypto HKDF and HMAC 0.13.0 with the existing pinned SHA-256 crate to authenticate the quiesced encrypted pair. The standalone restore preview holds exclusive selection ownership until it is activated or dropped. A managed session holds the same selection lock for its lifetime. Recovery uses one same-volume generation selection and retains the prior vault.
+
+## M0.4 — Windows SQLCipher build trial
+
+Use rusqlite 0.43.0 with `bundled-sqlcipher-vendored-openssl` in a test-only workspace member. This lets Cargo pin the SQLCipher sources and OpenSSL together and avoids a separately provisioned SQLCipher or OpenSSL installation. The Windows build uses the MSVC toolset and Perl. The desktop and extension do not depend on the test crate. [rusqlite build options](https://docs.rs/crate/rusqlite/0.43.0/source/README.md)
+
+The locked archives include MIT licenses for rusqlite, libsqlite3-sys and openssl-sys, MIT or Apache-2.0 for the OpenSSL build wrapper and tempfile, and Apache-2.0 for OpenSSL itself. Zetetic's SQLCipher sources carry BSD-3-Clause terms that require retaining the attribution, conditions and disclaimer in source or accompanying binary materials. The sqlcipher-src archive also contains material for other build targets under separate terms. Review the actual linked components and notices before any distribution. [SQLCipher license](https://github.com/sqlcipher/sqlcipher/blob/master/LICENSE.md) · [OpenSSL license](https://openssl-library.org/source/license/)
+
+## Dependency and license policy
+
+- For each new or upgraded dependency, record its purpose, upstream source, pinned version and license in the change review. Inspect transitive additions, enabled features, install/build scripts, native binaries and network behavior. Prefer an existing dependency or platform API when it meets the same requirements.
+- Keep pnpm and Cargo lockfiles under version control once generated. Review resolution changes, provenance and integrity data. Verify the actual SQLCipher library, crypto backend, linkage and redistribution terms for the chosen Windows build at M0.4.
+- Check the license text and required notices for the shipped versions, including transitive libraries and bundled assets. Record required attribution and redistribution obligations. Hold adoption or distribution for human review if license evidence is missing or compatibility is unclear.
+- Run advisory, license and secret checks when CI exists. Review findings and remediation for the affected versions. Pin CI actions by reviewed commit SHA and use least-privilege tokens. Before distribution, produce the release SBOM, notices and provenance for the actual artifacts and satisfy the independent review and human release gates.
