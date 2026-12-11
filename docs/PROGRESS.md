@@ -396,3 +396,22 @@ The standalone Windows tests now exercise three additional failure cases using d
 Process interruption is verified for the backup-based recovery path. Physical power-loss behavior, app-data ACL provisioning, live OS notifications, the complete dependency advisory scan and independent security review remain open. These runs use zero real credentials and leave production recovery policy unchanged.
 
 **Next task — M3.1.** Review the trusted desktop integration boundary before implementing onboarding, unlock, vault management and backup controls with synthetic records.
+
+## M3.1 — Desktop preview and proposed trust boundary
+
+**Status** — Development preview verified on Windows x64, 2026-12-11. Trusted vault integration awaits human security design review.
+
+The preview opens a sample vault with searchable titles and origins, a selected login detail, and an explicit lock action that clears the search and selection. It uses fixed `.test` metadata and has no password fields, disk or clipboard access, native commands or persistent storage. Vite includes the preview only when serving source in development. [Desktop trust review](DESKTOP_TRUST_REVIEW.md)
+
+| Check | Observed result |
+| --- | --- |
+| Test-first preview check | Headless Edge’s renderer crashed inside the tool sandbox. The approved run in a disposable profile exited 1 before implementation because the welcome screen was absent. A subsequent run reproduced an Enter activation issue in the test driver. Sending the Enter key and its expected text resolved it. |
+| `node tests/e2e/desktop-preview.mjs` | Exit 0 with Edge 158.0.4370.61. Verified Tab and Enter into the preview, case-insensitive search, detail selection, heading focus after navigation and lock, clearing search and selection on reopen, no Web Storage use and 360 px reflow. Inspected rendered light and dark screenshots. Screen-reader testing remains open. |
+| Build exclusion regression | Before the fix, `pnpm --filter desktop build` with `NODE_ENV=development` emitted preview JS and CSS, and the marker scan exited 1. The automated check now builds in memory with that same environment and confirms no preview asset or sample marker is emitted. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test` | Exit 0 for each on the final source. Biome checked 36 files without warnings. All 26 JavaScript tests passed. |
+| `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --offline --locked -- -D warnings`, `cargo test --workspace --offline --locked` | Exit 0 for each. All 59 Rust tests passed with one ignored entry for the child writer fixture launched by the resilience suite. Existing OpenSSL debug-symbol warnings and expected synthetic SQLCipher wrong-key diagnostics remained. |
+| `pnpm build` and production desktop asset scan | Exit 0 with Node 26.14.0, pnpm 11.28.13 and Rust 1.100.1. Built the Chrome MV3 assets and the Windows desktop executable without an installer. The desktop output contained no preview markers. |
+
+The read-only review verified the fixture boundary and identified the inherited-environment build regression. The review also confirmed that Tauri can recognize its configured development URL as local. The proposed native contract requires omitting vault handlers and state from that build even when the webview label matches.
+
+**Next task — Finish M3.1 after human review.** Approve the proposed native boundary, then connect the trusted desktop flows to the reviewed Rust owner with synthetic vaults. Verify Windows app-data ACLs and reparse-point checks, actual session-lock and suspend delivery, command denial, and backup and restore. M3.2 remains pending separate native IPC and authentication review.

@@ -54,4 +54,6 @@ The repository user approved the [M2.4 recovery contract](BACKUP_RESTORE_REVIEW.
 
 The [M2.5 resilience evidence](PROGRESS.md#m25--vault-resilience-and-recovery-evidence) covers termination of a synthetic process during a vault transaction. The native owner rejected the interrupted pair and recovered from an authenticated backup while preserving the interrupted files. Physical power loss and production filesystem behavior still require separate verification.
 
+The proposed [M3.1 desktop trust boundary](DESKTOP_TRUST_REVIEW.md) covers application command permissions, Windows file ownership and revocation. Human design review is pending. The development preview exercises synthetic navigation and search without access to the vault.
+
 See the [Windows service IPC design draft](NATIVE_IPC.md) for enrollment questions and the checks required before secret-bearing integration.
