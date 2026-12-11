@@ -30,7 +30,7 @@ Assets include the passphrase, keys, records, backups, browsing domains, account
 
 ## Abuse cases and planned evidence
 
-Each row is a future synthetic check. Security tests have yet to run.
+Each row names the expected controls and evidence. The [progress log](PROGRESS.md) records which synthetic checks have run.
 
 | Boundary and threat | Expected control and negative check | Evidence due |
 | --- | --- | --- |
@@ -51,5 +51,7 @@ The repository user approved the [M2.1 key-wrap contract](KEY_WRAP_REVIEW.md) an
 The repository user authorized the [M2.3 lifecycle contract](VAULT_LIFECYCLE_REVIEW.md) for synthetic implementation. The standalone native owner serializes revocation and result publication. Offline guesses and complete rollback of an older matching pair remain possible. Platform notification delivery, power-loss durability and client integration require separate evidence.
 
 The repository user approved the [M2.4 recovery contract](BACKUP_RESTORE_REVIEW.md) for synthetic implementation. The format authenticates the complete backup pair. Activation retains the prior encrypted generation and requires a current verified preview. A valid older backup remains restorable with its passphrase and explicit confirmation. Production Windows ACL provisioning and restart durability remain review requirements.
+
+The [M2.5 resilience evidence](PROGRESS.md#m25--vault-resilience-and-recovery-evidence) covers termination of a synthetic process during a vault transaction. The native owner rejected the interrupted pair and recovered from an authenticated backup while preserving the interrupted files. Physical power loss and production filesystem behavior still require separate verification.
 
 See the [Windows service IPC design draft](NATIVE_IPC.md) for enrollment questions and the checks required before secret-bearing integration.

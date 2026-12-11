@@ -377,3 +377,22 @@ Restore validates the complete archive and the SQLCipher identity in private sta
 Production integration must provision or verify the Windows ACL of the backup destination and app data root. Power-loss and crash recovery, a full dependency advisory scan and independent security review remain open. The filesystem and cryptographic checks in this task cover disposable synthetic vaults only.
 
 **Next task — M2.5.** Extend fault-injection and resilience evidence for corruption, concurrent access, disk-full behavior, interrupted writes and data leakage on synthetic vaults.
+
+## M2.5 — Vault resilience and recovery evidence
+
+**Status** — Verified on Windows x64 MSVC with Rust 1.100.1 and synthetic vaults, 2026-12-11.
+
+The standalone Windows tests now exercise three additional failure cases using disposable synthetic vaults.
+
+| Case | Evidence |
+| --- | --- |
+| Database reaches its page limit | SQLCipher returned `SQLITE_FULL` when an update needed more pages. The repository rejected the edit. The committed title, revision, origin and database bytes survived reopening. [SQLite page limits](https://www.sqlite.org/pragma.html#pragma_max_page_count) |
+| Concurrent edits to a single revision | Two synchronized threads submitted updates against the same revision. One commit survived. A stale replay failed, and reopening returned the winning title and origin. |
+| Process terminated with a hot rollback journal | A dedicated fixture child spilled uncommitted database pages. The parent terminated only that child. The native owner refused normal unlock and backup publication for the interrupted pair. Verified restore recovered the committed entries and retained the interrupted database, wrapper and journal byte for byte. [SQLite rollback journals](https://www.sqlite.org/lockingv3.html#the_rollback_journal) |
+| Synthetic leakage checks | The test scanned the interrupted ciphertext, wrapped key, rollback journal, backup and captured child diagnostics for the fixture passphrases, passwords and username. The existing workspace checks cover corruption, malformed wrappers and archives, wrong passphrases, stale restore previews and blocked activation. |
+
+`cargo test -p password-manager-vault-core --offline --locked -- resilience::` exited 0 with three tests passed. `cargo test --workspace --offline --locked` exited 0 with 59 passed. Both commands list one ignored test entry for the writer fixture launched by the process-interruption test. The existing vendored OpenSSL debug-symbol warnings remained. `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --offline --locked -- -D warnings`, `pnpm lint`, `pnpm typecheck`, and `pnpm test` all exited 0. The JavaScript suite passed 26 tests.
+
+Process interruption is verified for the backup-based recovery path. Physical power-loss behavior, app-data ACL provisioning, live OS notifications, the complete dependency advisory scan and independent security review remain open. These runs use zero real credentials and leave production recovery policy unchanged.
+
+**Next task — M3.1.** Review the trusted desktop integration boundary before implementing onboarding, unlock, vault management and backup controls with synthetic records.

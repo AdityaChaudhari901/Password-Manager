@@ -231,3 +231,6 @@ pub fn new_vault_id() -> Result<Uuid, VaultError> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod resilience;
