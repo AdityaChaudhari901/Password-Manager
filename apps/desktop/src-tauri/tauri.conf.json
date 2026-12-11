@@ -9,9 +9,9 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "title": "Password Manager — Development" }],
+    "windows": [{ "label": "main", "title": "Password Manager — Development", "create": false }],
     "security": {
-      "capabilities": [],
+      "capabilities": ["desktop-storage"],
       "csp": "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
     }
   },

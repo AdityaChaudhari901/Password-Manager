@@ -62,18 +62,7 @@ impl VaultFiles {
 }
 
 pub(crate) fn validate_root(root: &Path) -> Result<(), VaultError> {
-    if !root.is_absolute()
-        || !matches!(
-            root.components().next(),
-            Some(Component::Prefix(prefix))
-                if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-        )
-        || root
-            .components()
-            .any(|component| component == Component::ParentDir)
-    {
-        return Err(VaultError::InvalidPath);
-    }
+    validate_disk_path(root)?;
     for directory in root.ancestors() {
         // A bare drive prefix, unlike the drive root, is relative to a drive's current directory.
         if directory.is_absolute() {
@@ -81,6 +70,35 @@ pub(crate) fn validate_root(root: &Path) -> Result<(), VaultError> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn validate_disk_path(root: &Path) -> Result<(), VaultError> {
+    if !root.is_absolute()
+        || !root
+            .components()
+            .next()
+            .is_some_and(|component| match component {
+                Component::Prefix(prefix) => match prefix.kind() {
+                    Prefix::Disk(_) | Prefix::VerbatimDisk(_) => true,
+                    Prefix::Verbatim(volume) => is_volume_guid(volume),
+                    _ => false,
+                },
+                _ => false,
+            })
+        || root
+            .components()
+            .any(|component| component == Component::ParentDir)
+    {
+        return Err(VaultError::InvalidPath);
+    }
+    Ok(())
+}
+
+pub(crate) fn is_volume_guid(volume: &std::ffi::OsStr) -> bool {
+    volume
+        .to_str()
+        .and_then(|value| value.strip_prefix("Volume{")?.strip_suffix('}'))
+        .is_some_and(|value| value.len() == 36 && crate::Uuid::try_parse(value).is_ok())
 }
 
 fn plain_metadata(path: &Path) -> Result<Metadata, VaultError> {
@@ -231,7 +249,7 @@ pub(crate) fn publish(stage: TempDir, target: &Path) -> Result<(), VaultError> {
     Ok(())
 }
 
-fn windows_path(path: &Path) -> Result<Vec<u16>, VaultError> {
+pub(crate) fn windows_path(path: &Path) -> Result<Vec<u16>, VaultError> {
     let mut wide: Vec<_> = path.as_os_str().encode_wide().collect();
     if wide.contains(&0) {
         return Err(VaultError::InvalidPath);

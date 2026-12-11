@@ -1,10 +1,10 @@
 # M3.1 desktop vault integration review
 
-**Status** — Proposed for human security design review before wiring the desktop to the vault. The development preview uses bundled sample metadata and has no native commands. The initial integration would use synthetic vaults on Windows. [Implementation contract](../IMPLEMENTATION.md#9-desktop-application-implementation) · [Threat model](THREAT_MODEL.md)
+**Status** — The repository user approved this design for M3.1 implementation and verification with synthetic Windows vaults. The loopback development preview uses bundled sample metadata and has no native commands. [Implementation contract](../IMPLEMENTATION.md#9-desktop-application-implementation) · [Threat model](THREAT_MODEL.md)
 
-## Proposed boundary
+## Approved boundary
 
-| Boundary | Proposed contract |
+| Boundary | Contract |
 | --- | --- |
 | Trusted window | The bundled main window is the only desktop caller. Explicitly list every application command in Tauri’s application manifest and grant only the required permissions to the exact webview label. Verify the label and bundled origin from native invocation context. Deny remote navigation, new windows and embedded frames. Tauri can classify its configured development URL as local. When serving the loopback preview, omit vault command handlers and vault state from the native app, even when the webview label matches. Avoid generic file, shell, network, SQL and clipboard capabilities. [Tauri capabilities](https://v2.tauri.app/security/capabilities/) · [Webview origin classification](https://docs.rs/tauri/latest/src/tauri/webview/mod.rs.html#2108-2128) |
 | Native vault owner | Use the reviewed Rust vault session as the single owner. Keep vault selection, keys, database, authentication backoff, revisions and lock state in Rust. Expose bounded operations for status, onboarding, unlock, lock, paged metadata search, one-record editing, generation, backup, restore and validated settings. Use fixed public error categories. M3.2 must reuse the owner when moving service access out of process. [Lifecycle contract](VAULT_LIFECYCLE_REVIEW.md) |
@@ -14,7 +14,7 @@
 
 M3.1 covers desktop operations. Browser enrollment, peer authentication and browser credential release follow the separate [native service review](NATIVE_IPC.md). A compromised local OS or trusted renderer remains a residual risk, including during explicit entry or display.
 
-## Acceptance evidence after approval
+## Acceptance criteria
 
 - Verify capability denial from an unapproved webview, a remote origin and the configured development URL using the same main webview label. Exercise unsupported commands, malformed and oversized requests, attempted data dumps and secret requests while locked.
 - Verify the app-data and backup boundaries on disposable Windows directories. Exercise a broadly writable directory, a reparse point and a replaced selection. Check cancellation and destination collisions without touching the active vault.

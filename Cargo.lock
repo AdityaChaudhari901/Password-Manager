@@ -661,8 +661,10 @@ dependencies = [
 name = "desktop"
 version = "0.0.1"
 dependencies = [
+ "password-manager-vault-core",
  "tauri",
  "tauri-build",
+ "tempfile",
 ]
 
 [[package]]

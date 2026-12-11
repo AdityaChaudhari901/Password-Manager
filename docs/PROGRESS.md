@@ -415,3 +415,25 @@ The preview opens a sample vault with searchable titles and origins, a selected 
 The read-only review verified the fixture boundary and identified the inherited-environment build regression. The review also confirmed that Tauri can recognize its configured development URL as local. The proposed native contract requires omitting vault handlers and state from that build even when the webview label matches.
 
 **Next task — Finish M3.1 after human review.** Approve the proposed native boundary, then connect the trusted desktop flows to the reviewed Rust owner with synthetic vaults. Verify Windows app-data ACLs and reparse-point checks, actual session-lock and suspend delivery, command denial, and backup and restore. M3.2 remains pending separate native IPC and authentication review.
+
+## M3.1 — Windows storage and desktop command preflight
+
+**Status** — The repository user approved the synthetic Windows integration boundary. The storage and command preflight is implemented. [Approved desktop contract](DESKTOP_TRUST_REVIEW.md)
+
+The bundled app prepares an isolated synthetic directory under Windows local app data. The guard creates a protected DACL, verifies storage identity and existing owners and grants, and returns a volume-qualified path while retaining the directory handles. The app grants a single Windows command to the bundled `main` webview. The command reports storage readiness and requires an empty request. Loopback mode skips directory setup and command registration. The native window restricts navigation and denies popups.
+
+| Check | Observed result |
+| --- | --- |
+| Test-first Windows storage and command checks | Exit 101 before implementation on directory creation and bundled caller admission. The tool sandbox later denied ancestor-handle access with Win32 error 5. The approved fixture runs identified metadata-only handles that allowed renames and a sharing violation during encrypted directory publication. The final handle modes exclude delete sharing while permitting publication under the verified private root. |
+| `cargo test -p password-manager-vault-core --offline --locked -- protected_directory::` | Exit 0 with five tests passed. Verified private-root creation and reopen, blocked root and ancestor renames, junction denial, unchanged rejection of inherited and unexpected descendant ACLs, and SQLCipher creation and locked-session restart through the volume-qualified path. A read-only review also verified the added volume identity and descendant checks. |
+| `cargo test -p desktop --features custom-protocol --offline --locked -- storage_status:: --include-ignored` | Exit 0 with three tests passed. A hidden WebView2 instance using a fresh profile received `ready` from the bundled main page. Mock Tauri dispatch rejected the wrong webview, loopback, remote origin, nonempty JSON, and a 4,096-byte raw body. The default-feature test run verified that loopback setup leaves no storage state and dispatch denies the command. |
+| `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` | Both exited 0. |
+| `cargo test --workspace --offline --locked` | Exit 0 with 66 tests passed. The dedicated writer fixture launched by the process-interruption test is listed as one ignored entry. Existing vendored OpenSSL debug-symbol warnings and expected synthetic SQLCipher authentication diagnostics remained. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test`, `node tests/e2e/desktop-preview.mjs` | Each exited 0. Biome checked 36 files, all 26 JavaScript tests passed, and the disposable Edge preview and build-exclusion regression passed. |
+| `pnpm build` and production desktop asset scan | Exit 0 on the final offline build with `OPENSSL_SRC_PERL` set to the existing native Perl. Built Chrome MV3 assets and `target/release/desktop.exe` without packaging an installer. The asset scan found no synthetic preview markers. Existing vendored OpenSSL `LNK4099` debug-symbol warnings remained. |
+
+The first native release build exited 1 because OpenSSL could not find Perl. With the existing native Perl 5.44.0, the next build exited 1 because the temporary Cargo source cache lacked OpenSSL’s `Configure` script. Restored 2,434 missing OpenSSL files and 65 missing Tauri files from their checksum-matched `Cargo.lock` archives. No tool installation or dependency download was required.
+
+Storage readiness is a startup snapshot. The command preflight never opens a vault or accepts credentials. The Windows fixtures use temporary directories and disposable browser profiles. Live WebView2 frame and navigation denial, OS session-lock and suspend delivery, credential commands, and selected backup or restore paths remain open.
+
+**Next task — Continue M3.1.** Bind the verified root to the native vault owner, route Windows lifecycle events into session revocation, and test synthetic create, unlock and lock end to end before adding the editor and recovery controls.

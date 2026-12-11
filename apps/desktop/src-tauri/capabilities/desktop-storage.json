@@ -1,0 +1,7 @@
+{
+  "identifier": "desktop-storage",
+  "description": "Read only the native storage preflight result in the main desktop webview.",
+  "platforms": ["windows"],
+  "webviews": ["main"],
+  "permissions": ["allow-desktop-storage-status"]
+}

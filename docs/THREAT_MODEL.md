@@ -54,6 +54,6 @@ The repository user approved the [M2.4 recovery contract](BACKUP_RESTORE_REVIEW.
 
 The [M2.5 resilience evidence](PROGRESS.md#m25--vault-resilience-and-recovery-evidence) covers termination of a synthetic process during a vault transaction. The native owner rejected the interrupted pair and recovered from an authenticated backup while preserving the interrupted files. Physical power loss and production filesystem behavior still require separate verification.
 
-The proposed [M3.1 desktop trust boundary](DESKTOP_TRUST_REVIEW.md) covers application command permissions, Windows file ownership and revocation. Human design review is pending. The development preview exercises synthetic navigation and search without access to the vault.
+The repository user approved the [M3.1 desktop trust boundary](DESKTOP_TRUST_REVIEW.md) for synthetic implementation. The Windows storage preflight verifies an app-managed volume, directory identity and permissions, including existing descendants. It exposes only a fixed readiness result to the bundled `main` webview. A readiness result does not replace verification at the point of use. Credential commands, selected backup paths, and Windows session notification delivery require separate integration evidence. The loopback preview has no vault state or command handlers.
 
 See the [Windows service IPC design draft](NATIVE_IPC.md) for enrollment questions and the checks required before secret-bearing integration.

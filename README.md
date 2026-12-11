@@ -4,7 +4,7 @@ A planned Proton Pass-inspired, local-only vault and browser autofill ecosystem.
 
 ## Start development
 
-Open a terminal at the repository root with Node 26.x and pnpm 11.28.13 on PATH. For the Windows desktop shell, use the MSVC Rust toolchain pinned in `rust-toolchain.toml`, Visual Studio Build Tools with Desktop development with C++, a Windows SDK and the WebView2 runtime.
+Open a terminal at the repository root with Node 26.x and pnpm 11.28.13 on PATH. For the Windows desktop build, use the MSVC Rust toolchain pinned in `rust-toolchain.toml`, Visual Studio Build Tools with Desktop development with C++, a Windows SDK and the WebView2 runtime. The bundled SQLCipher build also needs native Windows Perl. Set `OPENSSL_SRC_PERL` to its full executable path if it is unavailable on PATH.
 
 Install the locked JavaScript dependencies and run the foundation checks:
 
@@ -22,6 +22,7 @@ pnpm --filter browser-extension build
 - Use **Options** in the development popup to simulate a locked vault or unavailable desktop host. On an enabled fixture, **Review sample save** previews confirmation using the bundled account. Sample saves and generated passwords are cleared when the popup closes.
 - After building the development extension, run `pnpm test:e2e` on Windows for the synthetic browser suite in a disposable Edge profile. Leave fixture ports 4174 and 4175 free, and approve loopback access in the disposable window. To use installed Chrome, run `pnpm test:e2e --chrome`, then enable **Developer mode** and select **Load unpacked** for `apps/browser-extension/.output/chrome-mv3-dev` in the disposable Chrome window. Approve the same loopback grant there.
 - Run `pnpm dev:desktop` to open the synthetic desktop preview. Use `node tests/e2e/desktop-preview.mjs` on Windows to exercise the same preview in a disposable headless Edge profile. `pnpm --filter desktop build` builds the web assets, and the root `pnpm build` builds the extension and native executable without packaging an installer.
+- From an x64 Visual Studio developer shell, run `cargo test -p desktop --features custom-protocol --locked -- storage_status:: --include-ignored` after the web asset build to check the bundled command boundary. The WebView2 check opens a hidden window with a fresh profile and disposable Windows vault directory.
 - Run `cargo test -p sqlcipher-probe --locked -- --nocapture` from an x64 Visual Studio developer shell to verify SQLCipher with synthetic data. The vendored OpenSSL build needs native Windows Perl on PATH. Set `OPENSSL_SRC_PERL` to its full executable path when necessary.
 - On Windows, run `cargo build -p native-messaging-probe --locked` followed by `node tests/native-messaging/edge-smoke.mjs` for the synthetic Edge native-messaging check. The check temporarily registers a randomly named host under the current user and creates a fresh test profile. It verifies the extension allowlist and removes the registration and profile when it exits.
 
