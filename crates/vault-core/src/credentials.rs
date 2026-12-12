@@ -14,6 +14,25 @@ pub struct CredentialInput<'a> {
     pub origins: &'a [&'a str],
 }
 
+#[derive(Clone, Copy)]
+pub struct CredentialFields<'a> {
+    pub title: &'a str,
+    pub username: &'a str,
+    pub favorite: bool,
+    pub origins: &'a [&'a str],
+}
+
+impl<'a> CredentialInput<'a> {
+    fn fields(&self) -> CredentialFields<'a> {
+        CredentialFields {
+            title: self.title,
+            username: self.username,
+            favorite: self.favorite,
+            origins: self.origins,
+        }
+    }
+}
+
 pub struct CredentialMetadata {
     pub id: Uuid,
     pub title: String,
@@ -22,6 +41,11 @@ pub struct CredentialMetadata {
     pub created_at: i64,
     pub updated_at: i64,
     pub revision: i64,
+}
+
+pub struct CredentialDetails {
+    pub metadata: CredentialMetadata,
+    pub origins: Vec<String>,
 }
 
 impl Vault {
@@ -55,18 +79,53 @@ impl Vault {
         expected_revision: i64,
         input: CredentialInput<'_>,
     ) -> Result<(), VaultError> {
+        validate_secrets(&input)?;
+        self.update_fields(
+            id,
+            expected_revision,
+            input.fields(),
+            Some((input.password, input.notes)),
+        )
+    }
+
+    pub(crate) fn update_metadata(
+        &mut self,
+        id: Uuid,
+        expected_revision: i64,
+        fields: CredentialFields<'_>,
+    ) -> Result<(), VaultError> {
+        self.update_fields(id, expected_revision, fields, None)
+    }
+
+    fn update_fields(
+        &mut self,
+        id: Uuid,
+        expected_revision: i64,
+        fields: CredentialFields<'_>,
+        secrets: Option<(&[u8], &[u8])>,
+    ) -> Result<(), VaultError> {
         if !(1..i64::MAX).contains(&expected_revision) {
             return Err(VaultError::InvalidInput);
         }
-        let origins = validate_input(&input)?;
+        let origins = validate_fields(fields)?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let changed = transaction.execute(
-            "UPDATE credentials SET title = ?1, username = ?2, password = ?3, notes = ?4, favorite = ?5,
+            "UPDATE credentials SET title = ?1, username = ?2,
+                   password = coalesce(?3, password), notes = coalesce(?4, notes), favorite = ?5,
                    revision = revision + 1, updated_at = unixepoch()
              WHERE id = ?6 AND vault_id = ?7 AND revision = ?8",
-            params![input.title, input.username, input.password, input.notes, input.favorite, id.as_bytes(), self.logical_id.as_bytes(), expected_revision],
+            params![
+                fields.title,
+                fields.username,
+                secrets.map(|value| value.0),
+                secrets.map(|value| value.1),
+                fields.favorite,
+                id.as_bytes(),
+                self.logical_id.as_bytes(),
+                expected_revision
+            ],
         )?;
         if changed != 1 {
             return Err(VaultError::Conflict);
@@ -150,6 +209,23 @@ impl Vault {
             .query_row(params![id.as_bytes(), self.logical_id.as_bytes()], metadata)
             .optional()?)
     }
+
+    pub(crate) fn record_details(&self, id: Uuid) -> Result<Option<CredentialDetails>, VaultError> {
+        let Some(metadata) = self.get_metadata(id)? else {
+            return Ok(None);
+        };
+        let mut statement = self.connection.prepare(
+            "SELECT canonical_origin FROM credential_origins WHERE credential_id = ?1
+             ORDER BY canonical_origin LIMIT 17",
+        )?;
+        let origins = statement
+            .query_map([id.as_bytes().as_slice()], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if origins.len() > 16 {
+            return Err(VaultError::Integrity);
+        }
+        Ok(Some(CredentialDetails { metadata, origins }))
+    }
 }
 
 fn metadata(row: &Row<'_>) -> rusqlite::Result<CredentialMetadata> {
@@ -173,17 +249,26 @@ fn validate_page(limit: u32, offset: u32) -> Result<(), VaultError> {
 }
 
 fn validate_input(input: &CredentialInput<'_>) -> Result<BTreeSet<String>, VaultError> {
-    if input.title.trim().is_empty()
-        || input.title.len() > 256
-        || input.username.len() > 512
-        || input.password.is_empty()
-        || input.password.len() > 4096
-        || input.notes.len() > 16_384
-        || input.origins.len() > 16
+    validate_secrets(input)?;
+    validate_fields(input.fields())
+}
+
+fn validate_secrets(input: &CredentialInput<'_>) -> Result<(), VaultError> {
+    if input.password.is_empty() || input.password.len() > 4096 || input.notes.len() > 16_384 {
+        return Err(VaultError::InvalidInput);
+    }
+    Ok(())
+}
+
+fn validate_fields(fields: CredentialFields<'_>) -> Result<BTreeSet<String>, VaultError> {
+    if fields.title.trim().is_empty()
+        || fields.title.len() > 256
+        || fields.username.len() > 512
+        || fields.origins.len() > 16
     {
         return Err(VaultError::InvalidInput);
     }
-    input
+    fields
         .origins
         .iter()
         .map(|origin| canonical_origin(origin))

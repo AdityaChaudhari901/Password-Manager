@@ -1,0 +1,64 @@
+.sample-records {
+  margin-block-start: 1.75rem;
+}
+.sample-records-toolbar,
+.sample-records-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.sample-records-toolbar {
+  justify-content: space-between;
+  margin-block-end: 0.75rem;
+}
+.sample-records-actions > input {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+.sample-records .sample-records-actions > button {
+  width: auto;
+}
+.sample-records li strong,
+.sample-records li span {
+  display: block;
+}
+.sample-records li span {
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+.sample-pages {
+  margin-block-start: 1rem;
+}
+.sample-editor {
+  display: grid;
+  gap: 0.95rem;
+  margin-block-start: 1rem;
+}
+.sample-editor label {
+  display: grid;
+  gap: 0.35rem;
+  font-weight: 600;
+}
+.sample-editor textarea {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 400;
+  padding: 0.5rem 0.75rem;
+}
+.sample-editor .sample-favorite {
+  display: flex;
+  align-items: center;
+}
+.sample-favorite input {
+  min-height: 1rem;
+  accent-color: var(--accent);
+}
+.sample-editor .preview-primary {
+  margin: 0;
+}

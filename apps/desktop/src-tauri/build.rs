@@ -6,6 +6,9 @@ fn main() {
             "desktop_create_sample",
             "desktop_unlock_sample",
             "desktop_lock",
+            "desktop_list_records",
+            "desktop_get_record",
+            "desktop_save_record",
         ]),
     ))
     .expect("desktop command manifest could not be built");

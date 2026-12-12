@@ -460,3 +460,23 @@ The test-first owner check exited 101 before the owner API existed. The initial 
 Windows notifications were registered on the fixture window and tested with messages sent to that window. A physical Windows lock and suspend cycle still needs verification in a controlled desktop session. The sample passphrase is public by design. Use the documented fixture flow with synthetic data only.
 
 **Next task — Continue M3.1.** Connect bounded metadata search and the synthetic credential editor to the native owner. The generator, backup and restore controls, and settings remain part of M3.1. Physical Windows lifecycle verification and independent security review remain open.
+
+## M3.1 — Synthetic desktop search and editing
+
+**Status** — Verified on Windows x64, 2026-12-12. This closes the desktop search and editor slice of M3.1.
+
+The bundled Windows app lists up to 25 sample logins at a time, searches titles and usernames, and lets users add or edit one record’s title, username, favorite state and allowed HTTPS `.test` origins. The Rust vault owner creates a sample password and preserves stored passwords and notes during metadata edits. Tauri returns metadata only. An edit checks the original revision in the same transaction that saves the changes. [Desktop record decision](DECISIONS.md#m31--synthetic-desktop-record-editing)
+
+The test-first owner check exited 101 before the new record API existed. The focused owner test then passed. Review found that a queued request could reuse a locked ticket after unlock, idle expiry could race response submission, and editor teardown could hide confirmation of a committed save. Unlock now grants a fresh generation, record response submission shares the native revocation lock, and the desktop keeps the fixed save acknowledgement through editor teardown.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test -p desktop --features custom-protocol --offline --locked -- --include-ignored` | Exit 0, six passed. In a disposable bundled WebView2 profile, the fixture added, searched and edited a login, checked the returned field set, rejected a stale revision, restored keyboard focus on cancel, discarded an unsaved draft on injected suspend, rejected locked and stale tickets, and confirmed empty local and session storage. Command tests also rejected unauthorized webviews, origins, unexpected fields, invalid test origins and out-of-range pages. |
+| `cargo test --workspace --offline --locked` | Exit 0, 75 passed and one child writer fixture listed as ignored. The owner rejected locked and revoked generations, and a native fixture verified that metadata updates preserved both secret fields. |
+| `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` | Both exited 0. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test`, `node tests/e2e/desktop-preview.mjs` | All exited 0. JavaScript passed 26 tests. Disposable Edge verified the loopback preview and its exclusion from production web assets. |
+| `pnpm build` and a production web asset scan | Build exited 0 and produced Chrome MV3 assets and the Windows executable without an installer. The scan found none of the seven preview and Rust-only fixture markers. Vendored OpenSSL emitted its existing `LNK4099` debug-symbol warnings. |
+
+The Impeccable context loader could not run because its engine was missing from the local cache. The editor follows `PRODUCT.md` and `DESIGN.md`, with keyboard focus verified in WebView2. Physical Windows lock and suspend delivery, a separate visual pass across themes and zoom levels, and independent security review remain open. Use synthetic records only.
+
+**Next task — Continue M3.1.** Connect the existing Rust password generator to the trusted desktop UI using synthetic fixtures. Backup, restore and settings follow within M3.1.

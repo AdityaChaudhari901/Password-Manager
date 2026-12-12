@@ -662,6 +662,7 @@ name = "desktop"
 version = "0.0.1"
 dependencies = [
  "password-manager-vault-core",
+ "serde",
  "tauri",
  "tauri-build",
  "tempfile",

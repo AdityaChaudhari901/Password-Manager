@@ -8,6 +8,115 @@ use crate::{
 const SAMPLE: &[u8] = b"public synthetic onboarding fixture";
 
 #[test]
+fn changing_metadata_preserves_the_existing_secret_fields() {
+    use crate::{CredentialFields, CredentialInput, Vault, new_vault_id};
+
+    let temp = tempfile::tempdir().unwrap();
+    let vault_id = new_vault_id().unwrap();
+    Vault::create(temp.path(), vault_id, SAMPLE).unwrap();
+    let mut vault = Vault::open(temp.path(), vault_id, SAMPLE).unwrap();
+    let password = b"synthetic record password";
+    let notes = b"synthetic record notes";
+    let id = vault
+        .create_credential(CredentialInput {
+            title: "Old title",
+            username: "sample",
+            favorite: false,
+            origins: &["https://old.example.test"],
+            password,
+            notes,
+        })
+        .unwrap();
+    vault
+        .update_metadata(
+            id,
+            1,
+            CredentialFields {
+                title: "New title",
+                username: "sample",
+                favorite: true,
+                origins: &["https://new.example.test"],
+            },
+        )
+        .unwrap();
+    let (stored_password, stored_notes): (Vec<u8>, Vec<u8>) = vault
+        .connection
+        .query_row(
+            "SELECT password, notes FROM credentials WHERE id = ?1",
+            [id.as_bytes().as_slice()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(stored_password == password && stored_notes == notes);
+}
+
+#[test]
+fn active_generation_can_search_and_edit_metadata_and_lock_revokes_it() {
+    use crate::CredentialFields;
+    let temp = tempfile::tempdir().unwrap();
+    let root = ProtectedVaultDirectory::open_or_create(&temp.path().join("fixture")).unwrap();
+    let owner = PrimaryVault::open(root).unwrap();
+    owner.create(SAMPLE).unwrap();
+    let locked_admission = owner.admission();
+    owner.unlock(SAMPLE, locked_admission).unwrap();
+    let admission = owner.admission();
+    assert!(matches!(
+        owner.records(locked_admission, "", 25, 0),
+        Err(SessionError::Locked)
+    ));
+    assert_eq!(
+        owner.publish_record_if_current(locked_admission, || true),
+        None
+    );
+    assert_eq!(
+        owner.publish_record_if_current(admission, || true),
+        Some(true)
+    );
+    let fields = CredentialFields {
+        title: "Sample mail",
+        username: "fixture",
+        favorite: false,
+        origins: &["https://mail.example.test"],
+    };
+    let id = owner
+        .add_record(admission, fields, b"native record fixture")
+        .unwrap();
+    let details = owner.record(admission, id).unwrap().unwrap();
+    assert_eq!(details.origins, ["https://mail.example.test"]);
+    let revision = details.metadata.revision;
+    assert_eq!(owner.records(admission, "MAIL", 25, 0).unwrap().len(), 1);
+    let changed = CredentialFields {
+        title: "Sample archive",
+        favorite: true,
+        ..fields
+    };
+    owner.edit_record(admission, id, revision, changed).unwrap();
+    assert!(matches!(
+        owner.edit_record(admission, id, revision, fields),
+        Err(SessionError::Vault(VaultError::Conflict))
+    ));
+    assert_eq!(
+        owner.records(admission, "archive", 25, 0).unwrap()[0].title,
+        "Sample archive"
+    );
+    owner.lock();
+    assert_eq!(owner.publish_record_if_current(admission, || true), None);
+    assert!(matches!(
+        owner.record(admission, id),
+        Err(SessionError::Locked)
+    ));
+    assert!(matches!(
+        owner.records(owner.admission(), "", 25, 0),
+        Err(SessionError::Locked)
+    ));
+    owner.unlock(SAMPLE, owner.admission()).unwrap();
+    assert!(matches!(
+        owner.edit_record(admission, id, revision + 1, fields),
+        Err(SessionError::Locked)
+    ));
+}
+
+#[test]
 fn creates_once_restarts_locked_and_requires_the_right_passphrase() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("fixture");

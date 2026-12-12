@@ -8,6 +8,9 @@
     "allow-desktop-vault-status",
     "allow-desktop-create-sample",
     "allow-desktop-unlock-sample",
-    "allow-desktop-lock"
+    "allow-desktop-lock",
+    "allow-desktop-list-records",
+    "allow-desktop-get-record",
+    "allow-desktop-save-record"
   ]
 }

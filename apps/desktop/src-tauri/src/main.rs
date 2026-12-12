@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod records;
+#[cfg(windows)]
 mod storage_status;
 #[cfg(windows)]
 mod windows_lifecycle;

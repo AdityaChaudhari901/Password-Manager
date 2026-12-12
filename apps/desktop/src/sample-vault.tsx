@@ -1,22 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { invokeDesktop, type VaultAction } from './desktop-ipc';
+import { SampleRecords } from './sample-records';
 import './preview.css';
 
-declare global {
-  interface Window {
-    __TAURI__?: {
-      core: {
-        invoke(command: string, args: Record<string, string>): Promise<unknown>;
-      };
-    };
-    __PM_VAULT_DOCUMENT__?: string;
-  }
-}
-
 type View = 'checking' | 'new' | 'locked' | 'unlocked' | 'unavailable';
-type Action =
-  | 'desktop_create_sample'
-  | 'desktop_unlock_sample'
-  | 'desktop_lock';
 
 const screens = {
   checking: {
@@ -61,20 +48,6 @@ const actions = {
   },
 } as const;
 
-async function invoke(
-  command: 'desktop_vault_status' | Action,
-  admission?: string,
-) {
-  const bridge = window.__TAURI__?.core;
-  const document = window.__PM_VAULT_DOCUMENT__;
-  if (!bridge || !document)
-    throw new Error('Desktop command bridge unavailable');
-  return bridge.invoke(
-    command,
-    admission === undefined ? { document } : { document, admission },
-  );
-}
-
 export function SampleVault() {
   const [view, setView] = useState<View>('checking');
   const [working, setWorking] = useState(false);
@@ -83,11 +56,12 @@ export function SampleVault() {
   const busy = useRef(false);
   const request = useRef(0);
   const admission = useRef<string | undefined>(undefined);
+  const [recordTicket, setRecordTicket] = useState<string>();
 
   const refresh = useCallback(async () => {
     const version = ++request.current;
     try {
-      const result = await invoke('desktop_vault_status');
+      const result = await invokeDesktop('desktop_vault_status');
       if (request.current === version) {
         if (
           Array.isArray(result) &&
@@ -97,15 +71,18 @@ export function SampleVault() {
             result[0] === 'unlocked')
         ) {
           admission.current = result[1];
+          setRecordTicket(result[0] === 'unlocked' ? result[1] : undefined);
           setView(result[0]);
         } else {
           admission.current = undefined;
+          setRecordTicket(undefined);
           setView('unavailable');
         }
       }
     } catch {
       if (request.current === version) {
         admission.current = undefined;
+        setRecordTicket(undefined);
         setView('unavailable');
       }
     }
@@ -126,16 +103,28 @@ export function SampleVault() {
     if (view !== 'checking') heading.current?.focus();
   }, [view]);
 
-  async function run(action: Action) {
+  const recordsRevoked = useCallback(() => {
+    setRecordTicket(undefined);
+    setView('locked');
+    void refresh();
+  }, [refresh]);
+
+  const recordSavedAfterLock = useCallback(() => {
+    setError('The sample login was saved before the vault locked.');
+  }, []);
+
+  async function run(action: VaultAction) {
     if (busy.current) return;
     busy.current = true;
     request.current += 1;
     setWorking(true);
     setError('');
     try {
-      await invoke(
+      await invokeDesktop(
         action,
-        action === 'desktop_unlock_sample' ? admission.current : undefined,
+        action === 'desktop_unlock_sample'
+          ? { admission: admission.current }
+          : {},
       );
     } catch (failure) {
       setError(
@@ -159,7 +148,10 @@ export function SampleVault() {
         <strong>Password Manager</strong>
         <span>Synthetic testing only</span>
       </header>
-      <section className="preview-intro" aria-busy={working}>
+      <section
+        className={view === 'unlocked' ? 'preview-content' : 'preview-intro'}
+        aria-busy={working}
+      >
         <h1 ref={heading} tabIndex={-1}>
           {screen.title}
         </h1>
@@ -173,6 +165,14 @@ export function SampleVault() {
           >
             {working ? action.pending : action.label}
           </button>
+        )}
+        {view === 'unlocked' && recordTicket && !working && (
+          <SampleRecords
+            key={recordTicket}
+            admission={recordTicket}
+            onRevoked={recordsRevoked}
+            onSavedAfterLock={recordSavedAfterLock}
+          />
         )}
       </section>
       {error && (

@@ -17,7 +17,7 @@ mod storage;
 use std::{fmt, fs::File, path::Path};
 
 pub use backup::{RestoreSummary, VerifiedRestore, create_backup, stage_restore};
-pub use credentials::{CredentialInput, CredentialMetadata};
+pub use credentials::{CredentialDetails, CredentialFields, CredentialInput, CredentialMetadata};
 use password_manager_crypto_core::{
     CryptoError, DatabaseKey, generate_database_key, unwrap_key, wrap_key,
 };

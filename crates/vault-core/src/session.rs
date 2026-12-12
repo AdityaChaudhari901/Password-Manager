@@ -241,6 +241,7 @@ impl VaultSession {
             return Err(SessionError::Locked);
         }
         state.vault = Some(opened?);
+        state.generation = state.generation.wrapping_add(1);
         state.deadline = Some(now + self.idle);
         self.shared.changed.notify_one();
         Ok(())
@@ -280,6 +281,16 @@ impl VaultSession {
         let mut state = self.shared.state();
         state.expire((self.shared.now)());
         state.generation
+    }
+
+    pub(crate) fn while_unlocked<T>(
+        &self,
+        current: impl FnOnce(u64) -> bool,
+        publish: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let mut state = self.shared.state();
+        state.expire((self.shared.now)());
+        (state.deadline.is_some() && current(state.generation)).then(publish)
     }
 
     pub fn list_credentials(
@@ -364,7 +375,7 @@ impl VaultSession {
         new: &[u8],
         replace: impl FnOnce(&std::path::Path, &std::path::Path) -> Result<(), VaultError>,
     ) -> Result<(), SessionError> {
-        let work = self.begin(true)?;
+        let work = self.begin(true, |_| true)?;
         let files = VaultFiles::new(&work.vault.directory);
         let prepared = rewrap::prepare(&work.vault, &files, self.id, current, new);
         let mut state = self.shared.state();
@@ -400,11 +411,15 @@ impl VaultSession {
         result
     }
 
-    fn begin(&self, authenticate: bool) -> Result<Work, SessionError> {
+    fn begin(
+        &self,
+        authenticate: bool,
+        admitted: impl FnOnce(u64) -> bool,
+    ) -> Result<Work, SessionError> {
         let mut state = self.shared.state();
         let now = (self.shared.now)();
         state.expire(now);
-        if state.deadline.is_none() {
+        if state.deadline.is_none() || !admitted(state.generation) {
             return Err(SessionError::Locked);
         }
         if state.busy {
@@ -426,7 +441,16 @@ impl VaultSession {
         write: bool,
         operation: impl FnOnce(&mut Vault) -> Result<T, VaultError>,
     ) -> Result<T, SessionError> {
-        let mut work = self.begin(false)?;
+        self.with_vault_if(write, |_| true, operation)
+    }
+
+    pub(crate) fn with_vault_if<T>(
+        &self,
+        write: bool,
+        admitted: impl FnOnce(u64) -> bool,
+        operation: impl FnOnce(&mut Vault) -> Result<T, VaultError>,
+    ) -> Result<T, SessionError> {
+        let mut work = self.begin(false, admitted)?;
         let result = operation(&mut work.vault);
         let mut state = self.shared.state();
         let now = (self.shared.now)();

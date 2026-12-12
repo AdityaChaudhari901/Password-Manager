@@ -12,6 +12,8 @@ use tauri::{
     App, Builder, Manager, Runtime, Url, Webview, WebviewWindow,
 };
 
+use crate::records;
+
 const SAMPLE_PASSPHRASE: &[u8] = b"public desktop onboarding fixture only";
 
 struct Storage {
@@ -131,7 +133,8 @@ fn dispatch<R: Runtime>(invoke: Invoke<R>) -> bool {
             | "desktop_create_sample"
             | "desktop_unlock_sample"
             | "desktop_lock"
-    ) {
+    ) && !records::is_command(command)
+    {
         return false;
     }
     let webview = invoke.message.webview_ref();
@@ -159,13 +162,24 @@ fn dispatch<R: Runtime>(invoke: Invoke<R>) -> bool {
     }
     // Capture authorization before scheduling any blocking work. A queued request must retain its
     // admission if Windows locks, the page reloads, or the user locks the vault.
-    let (owner, admission) = match admit(&invoke.message, &storage) {
+    let (owner, admission, document) = match admit(&invoke.message, &storage) {
         Ok(value) => value,
         Err(error) => {
             invoke.resolver.reject(error);
             return true;
         }
     };
+    if records::is_command(command) {
+        if owner.publish_record_if_current(admission, || ()).is_none() {
+            invoke.resolver.reject("LOCKED");
+            return true;
+        }
+        match records::Request::parse(command, invoke.message.payload()) {
+            Ok(request) => send_record(invoke, owner, admission, document, request),
+            Err(error) => invoke.resolver.reject(error),
+        }
+        return true;
+    }
     match command {
         "desktop_vault_status" => {
             let status = match owner.status() {
@@ -197,22 +211,23 @@ fn dispatch<R: Runtime>(invoke: Invoke<R>) -> bool {
 fn admit<R: Runtime>(
     message: &InvokeMessage<R>,
     storage: &Storage,
-) -> Result<(Arc<PrimaryVault>, UnlockAdmission), &'static str> {
+) -> Result<(Arc<PrimaryVault>, UnlockAdmission, Uuid), &'static str> {
     let InvokeBody::Json(body) = message.payload() else {
         return Err("INVALID_REQUEST");
     };
     let args = body.as_object().ok_or("INVALID_REQUEST")?;
-    let is_unlock = message.command() == "desktop_unlock_sample";
+    let is_record = records::is_command(message.command());
+    let has_ticket = is_record || message.command() == "desktop_unlock_sample";
     let id = args
         .get("document")
         .and_then(|arg| arg.as_str())
         .filter(|id| id.len() == 36)
         .and_then(|id| Uuid::try_parse(id).ok())
         .ok_or("INVALID_REQUEST")?;
-    if args.len() != 1 + usize::from(is_unlock) {
+    if args.len() != 1 + usize::from(has_ticket) + usize::from(is_record) {
         return Err("INVALID_REQUEST");
     }
-    let requested = if is_unlock {
+    let requested = if has_ticket {
         Some(
             args.get("admission")
                 .and_then(|arg| arg.as_str())
@@ -234,12 +249,60 @@ fn admit<R: Runtime>(
     if requested.is_some_and(|requested| requested != admission.ticket()) {
         return Err("STALE");
     }
-    Ok((owner, admission))
+    Ok((owner, admission, id))
 }
 
-async fn run_operation(
-    operation: impl FnOnce() -> Result<(), SessionError> + Send + 'static,
-) -> Result<(), &'static str> {
+fn send_record<R: Runtime>(
+    invoke: Invoke<R>,
+    owner: Arc<PrimaryVault>,
+    admission: UnlockAdmission,
+    document: Uuid,
+    request: records::Request,
+) {
+    let view = invoke.message.webview_ref().clone();
+    tauri::async_runtime::spawn(async move {
+        let worker = Arc::clone(&owner);
+        let outcome = run_operation(move || request.run(&worker, admission)).await;
+        let target = view.clone();
+        // Navigation and webview delivery use the same window event loop. Recheck the document
+        // there before sending a result that may have waited on the worker or the UI thread.
+        let _ = view.run_on_main_thread(move || {
+            let Some(storage) = target.try_state::<Storage>() else {
+                invoke.resolver.reject("DENIED");
+                return;
+            };
+            let Ok(active) = storage.document.lock() else {
+                invoke.resolver.reject("DENIED");
+                return;
+            };
+            if *active != Some(document) || !storage.watching.load(Ordering::Acquire) {
+                invoke.resolver.reject("DENIED");
+                return;
+            }
+            let saved = matches!(
+                outcome,
+                Ok(records::Reply::Saved) | Err("SAVED_THEN_LOCKED")
+            );
+            if owner
+                .publish_record_if_current(admission, || {
+                    invoke
+                        .resolver
+                        .clone()
+                        .respond(outcome.map_err(InvokeError::from));
+                })
+                .is_none()
+            {
+                invoke
+                    .resolver
+                    .reject(if saved { "SAVED_THEN_LOCKED" } else { "LOCKED" });
+            }
+        });
+    });
+}
+
+async fn run_operation<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T, SessionError> + Send + 'static,
+) -> Result<T, &'static str> {
     tauri::async_runtime::spawn_blocking(operation)
         .await
         .map_err(|_| "UNAVAILABLE")?
@@ -247,8 +310,12 @@ async fn run_operation(
             SessionError::Busy | SessionError::Vault(VaultError::Busy) => "BUSY",
             SessionError::RetryAfter(_) => "RETRY",
             SessionError::Locked => "LOCKED",
+            SessionError::CommittedWhileLocking => "SAVED_THEN_LOCKED",
             SessionError::AlreadyUnlocked => "ALREADY_UNLOCKED",
             SessionError::Vault(VaultError::AlreadyExists) => "ALREADY_EXISTS",
+            SessionError::Vault(VaultError::Conflict) => "CONFLICT",
+            SessionError::Vault(VaultError::InvalidInput) => "INVALID_REQUEST",
+            SessionError::Vault(VaultError::Missing) => "MISSING_RECORD",
             _ => "UNAVAILABLE",
         })
 }
@@ -310,6 +377,9 @@ mod tests {
             "desktop_create_sample",
             "desktop_unlock_sample",
             "desktop_lock",
+            "desktop_list_records",
+            "desktop_get_record",
+            "desktop_save_record",
         ] {
             assert!(
                 test::get_ipc_response(&other, request(command, bundled_url.clone(), empty()))
@@ -449,9 +519,65 @@ mod tests {
                                 await click('Create sample vault');
                                 await click('Unlock sample vault');
                                 await waitFor(() => heading() === 'Sample vault unlocked');
+                                document.title = 'Vault fixture records';
+                                const [, recordAdmission] = await invoke('desktop_vault_status', args);
+                                const recordArgs = { ...args, admission: recordAdmission };
+                                const field = name => document.querySelector(`[name="${name}"]`);
+                                const resultTitle = title => [...document.querySelectorAll('.preview-list li strong')]
+                                    .find(item => item.textContent === title);
+                                const reject = async (command, input, expected) => {
+                                    try {
+                                        await invoke(command, input);
+                                        throw new Error();
+                                    } catch (error) {
+                                        if (error !== expected) throw error;
+                                    }
+                                };
+                                await click('Add sample login');
+                                await waitFor(() => field('title'));
+                                field('title').value = 'Fixture Mail';
+                                field('username').value = 'fixture-reader';
+                                field('origins').value = 'https://mail.example.test';
+                                await click('Save sample login');
+                                await waitFor(() => resultTitle('Fixture Mail'));
+                                const first = await invoke('desktop_list_records', { ...recordArgs, payload: { query: 'FIXTURE-READER', offset: 0 } });
+                                if (first.records.length !== 1 || first.has_more) throw new Error();
+                                const [{ id, revision }] = first.records;
+                                const detail = await invoke('desktop_get_record', { ...recordArgs, payload: { id } });
+                                if (Object.keys(detail).sort().join() !== 'origins,record' ||
+                                    Object.keys(detail.record).sort().join() !== 'favorite,id,revision,title,username' ||
+                                    detail.origins.join() !== 'https://mail.example.test') throw new Error();
+                                document.querySelector('#sample-search').value = 'absent';
+                                await click('Search');
+                                await waitFor(() => document.querySelector('.preview-count')?.textContent === 'No sample logins found.');
+                                document.querySelector('#sample-search').value = 'FIXTURE';
+                                await click('Search');
+                                await waitFor(() => resultTitle('Fixture Mail'));
+                                resultTitle('Fixture Mail').closest('button').click();
+                                await waitFor(() => field('title'));
+                                if (field('origins').value !== 'https://mail.example.test') throw new Error();
+                                field('title').value = 'Fixture Archive';
+                                field('favorite').checked = true;
+                                await click('Save sample login');
+                                await waitFor(() => resultTitle('Fixture Archive'));
+                                await reject('desktop_save_record', { ...recordArgs, payload: {
+                                    id, revision, title: 'Stale edit', username: '', favorite: false, origins: [],
+                                } }, 'CONFLICT');
+                                const archiveButton = resultTitle('Fixture Archive').closest('button');
+                                archiveButton.click();
+                                await waitFor(() => field('title'));
+                                await click('Cancel');
+                                await waitFor(() => document.activeElement === archiveButton);
+                                resultTitle('Fixture Archive').closest('button').click();
+                                await waitFor(() => field('title'));
+                                if (!field('favorite').checked) throw new Error();
+                                field('title').value = 'Unsaved fixture';
                                 document.title = 'Vault fixture suspend';
                                 await waitFor(() => heading() === 'Sample vault locked');
+                                if (field('title') || resultTitle('Fixture Archive')) throw new Error();
                                 const [, blockedAdmission] = await invoke('desktop_vault_status', args);
+                                await reject('desktop_list_records', { ...recordArgs, payload: { query: '', offset: 0 } }, 'STALE');
+                                await reject('desktop_list_records', { ...args, admission: blockedAdmission, payload: { query: '', offset: 0 } }, 'LOCKED');
                                 try {
                                     await invoke('desktop_unlock_sample', { ...args, admission: blockedAdmission });
                                     throw new Error();
@@ -489,6 +615,8 @@ mod tests {
                                 }
                                 await click('Unlock sample vault');
                                 await waitFor(() => heading() === 'Sample vault unlocked');
+                                await waitFor(() => resultTitle('Fixture Archive'));
+                                if (localStorage.length || sessionStorage.length) throw new Error();
                                 document.title = 'Vault fixture reload';
                                 window.name = args.document;
                                 location.reload();
@@ -525,7 +653,7 @@ mod tests {
                             }
                             if unlocked { window.eval("window.fixtureSessionAvailable = true").unwrap(); }
                         }
-                        "Vault fixture create" | "Vault fixture reload" => *last_phase.lock().unwrap() = title,
+                        "Vault fixture create" | "Vault fixture records" | "Vault fixture reload" => *last_phase.lock().unwrap() = title,
                         _ => (),
                     })
                     .build()?;

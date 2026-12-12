@@ -15,6 +15,7 @@ tauri = { version = "=2.13.0", features = [] }
 
 [target.'cfg(windows)'.dependencies]
 password-manager-vault-core = { path = "../../../crates/vault-core" }
+serde = { version = "=1.0.229", features = ["derive"] }
 windows-sys = { version = "=0.61.2", features = ["Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]

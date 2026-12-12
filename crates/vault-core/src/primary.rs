@@ -9,6 +9,7 @@ use std::{
 };
 
 use crate::{
+    CredentialDetails, CredentialFields, CredentialInput, CredentialMetadata,
     ProtectedVaultDirectory, SessionError, SessionStatus, SystemEvent, Uuid, Vault, VaultError,
     VaultSession, backup, new_vault_id, storage,
 };
@@ -26,7 +27,7 @@ pub enum PrimaryVaultStatus {
     Unlocked,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct UnlockAdmission {
     owner: u64,
     session: Option<u64>,
@@ -129,6 +130,89 @@ impl PrimaryVault {
 
     pub fn lock(&self) {
         self.revoke(0, 0);
+    }
+
+    pub fn records(
+        &self,
+        admission: UnlockAdmission,
+        query: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<CredentialMetadata>, SessionError> {
+        self.with_record(admission, false, |vault| {
+            vault.list_credentials(query, limit, offset)
+        })
+    }
+
+    pub fn record(
+        &self,
+        admission: UnlockAdmission,
+        id: Uuid,
+    ) -> Result<Option<CredentialDetails>, SessionError> {
+        self.with_record(admission, false, |vault| vault.record_details(id))
+    }
+
+    pub fn add_record(
+        &self,
+        admission: UnlockAdmission,
+        fields: CredentialFields<'_>,
+        sample_password: &[u8],
+    ) -> Result<Uuid, SessionError> {
+        self.with_record(admission, true, |vault| {
+            vault.create_credential(CredentialInput {
+                title: fields.title,
+                username: fields.username,
+                favorite: fields.favorite,
+                origins: fields.origins,
+                password: sample_password,
+                notes: &[],
+            })
+        })
+    }
+
+    pub fn edit_record(
+        &self,
+        admission: UnlockAdmission,
+        id: Uuid,
+        revision: i64,
+        fields: CredentialFields<'_>,
+    ) -> Result<(), SessionError> {
+        self.with_record(admission, true, |vault| {
+            vault.update_metadata(id, revision, fields)
+        })
+    }
+
+    fn with_record<T>(
+        &self,
+        admission: UnlockAdmission,
+        write: bool,
+        operation: impl FnOnce(&mut Vault) -> Result<T, VaultError>,
+    ) -> Result<T, SessionError> {
+        let session = self.session.get().ok_or(SessionError::Locked)?;
+        session.with_vault_if(
+            write,
+            |generation| self.current_record_admission(admission, generation),
+            operation,
+        )
+    }
+
+    /// Keep revocation synchronized with submission of a metadata reply to the active document.
+    /// The callback must return promptly and must not call back into the vault owner.
+    pub fn publish_record_if_current<T>(
+        &self,
+        admission: UnlockAdmission,
+        publish: impl FnOnce() -> T,
+    ) -> Option<T> {
+        self.session.get()?.while_unlocked(
+            |generation| self.current_record_admission(admission, generation),
+            publish,
+        )
+    }
+
+    fn current_record_admission(&self, admission: UnlockAdmission, generation: u64) -> bool {
+        admission.owner & INHIBITED == 0
+            && self.admission.load(Ordering::Acquire) == admission.owner
+            && admission.session == Some(generation)
     }
 
     pub fn system_event(&self, event: SystemEvent) {
