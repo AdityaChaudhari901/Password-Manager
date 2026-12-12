@@ -437,3 +437,26 @@ The first native release build exited 1 because OpenSSL could not find Perl. Wit
 Storage readiness is a startup snapshot. The command preflight never opens a vault or accepts credentials. The Windows fixtures use temporary directories and disposable browser profiles. Live WebView2 frame and navigation denial, OS session-lock and suspend delivery, credential commands, and selected backup or restore paths remain open.
 
 **Next task — Continue M3.1.** Bind the verified root to the native vault owner, route Windows lifecycle events into session revocation, and test synthetic create, unlock and lock end to end before adding the editor and recovery controls.
+
+## M3.1 — Synthetic desktop create, unlock and revocation
+
+**Status** — Implemented the bundled Windows sample flow, 2026-12-12. Windows protects the app-managed root, and a native lease pins the single desktop owner. Creation publishes the random vault ID and verified SQLCipher repository in one directory move. Startup validates the selected file pair and opens it locked. The onboarding screen uses a public sample passphrase held in Rust and offers no passphrase input. [Ownership decision](DECISIONS.md#m31--synthetic-desktop-ownership-and-revocation)
+
+The bundled main window receives a new native-issued document identifier after each load. Create, status and lock requests identify the document, and unlock adds the generation read by the UI. Tauri checks both before scheduling authentication, and Rust rechecks the generation under the session lock. Manual lock, inactivity, reload, close and the Windows lifecycle receiver revoke admission. Windows permits unlock only after both suspend and session-lock inhibition have cleared.
+
+The code review identified an unlock that could take a fresh generation after Tauri queued the async command, a renameable ownership lease and acceptance of a valid-looking selection with no file pair. The changes add synchronous admission, a document and unlock generation check, no-delete sharing on native lock files, and selection validation before reporting a locked vault.
+
+The test-first owner check exited 101 before the owner API existed. The initial three Windows owner tests passed. The first WebView2 flow passed before the review findings. After adding the admission checks, the fixture attempted unlock immediately after the injected resume using the prior UI ticket and exited 101. The fixture now reads a fresh admission after resume and checks stale tickets separately.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test -p desktop --features custom-protocol --offline --locked -- --include-ignored` | Exit 0 with four tests passed. The bundled WebView2 UI created and unlocked a disposable vault, locked on injected suspend and same-session Windows lock messages, rejected unlock while inhibited, and required fresh admission on resume and session unlock. It also rejected a replay after manual lock and rejected the prior document after reload. Mock Tauri dispatch refused other webviews, loopback, remote origins, invalid arguments and missing lifecycle registration. |
+| `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` | Both exited 0. |
+| `cargo test --workspace --offline --locked` | Exit 0 with 71 tests passed and one dedicated child writer fixture listed as ignored. The native owner tests covered pinned exclusive ownership, wrong-passphrase backoff, a locked restart, stale admission and both inhibition flags, and damaged selections. The idle-expiry test verified that an earlier admission could no longer open the vault. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test`, `node tests/e2e/desktop-preview.mjs` | All exited 0. All 26 JavaScript tests passed and disposable Edge verified the loopback preview and bundle separation. |
+| `pnpm build` and bundled asset scan | Exit 0 with a Windows executable and Chrome MV3 assets. The inspected web assets excluded the loopback preview and the public sample passphrase. The Windows linker reported the existing OpenSSL debug-symbol warnings. |
+| Bundled UI visual fixture | The final disposable Edge run exited 0. Inspected the create, locked and unlocked screens at 760 px light and 360 px dark. The visual fixture simulated status replies. The hidden WebView2 run above exercised the real native commands. |
+
+Windows notifications were registered on the fixture window and tested with messages sent to that window. A physical Windows lock and suspend cycle still needs verification in a controlled desktop session. The sample passphrase is public by design. Use the documented fixture flow with synthetic data only.
+
+**Next task — Continue M3.1.** Connect bounded metadata search and the synthetic credential editor to the native owner. The generator, backup and restore controls, and settings remain part of M3.1. Physical Windows lifecycle verification and independent security review remain open.

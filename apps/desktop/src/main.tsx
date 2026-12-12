@@ -11,11 +11,8 @@ if (root) {
       app.render(<DesktopPreview />);
     });
   } else {
-    app.render(
-      <main>
-        <h1>Password Manager</h1>
-        <p>Desktop app development build · Synthetic testing only</p>
-      </main>,
-    );
+    import('./sample-vault').then(({ SampleVault }) => {
+      app.render(<SampleVault />);
+    });
   }
 }

@@ -1,27 +1,112 @@
-use password_manager_vault_core::ProtectedVaultDirectory;
-use tauri::{
-    ipc::{InvokeBody, Request},
-    App, Builder, Manager, Runtime, State, Url, Webview,
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
 };
 
-struct Storage(Option<ProtectedVaultDirectory>);
+use password_manager_vault_core::{
+    new_vault_id, PrimaryVault, PrimaryVaultStatus, ProtectedVaultDirectory, SessionError,
+    UnlockAdmission, Uuid, VaultError,
+};
+use tauri::{
+    ipc::{Invoke, InvokeBody, InvokeError, InvokeMessage},
+    App, Builder, Manager, Runtime, Url, Webview, WebviewWindow,
+};
+
+const SAMPLE_PASSPHRASE: &[u8] = b"public desktop onboarding fixture only";
+
+struct Storage {
+    owner: Option<Arc<PrimaryVault>>,
+    watching: AtomicBool,
+    document: Mutex<Option<Uuid>>,
+}
+
+impl Storage {
+    fn new(owner: Option<PrimaryVault>) -> Self {
+        Self {
+            owner: owner.map(Arc::new),
+            watching: AtomicBool::new(false),
+            document: Mutex::new(None),
+        }
+    }
+}
 
 pub fn prepare<R: Runtime>(app: &App<R>) {
     if tauri::is_dev() {
         return;
     }
-    let directory = app.path().local_data_dir().ok().and_then(|path| {
+    let owner = app.path().local_data_dir().ok().and_then(|path| {
         let root = path.join(format!("{}.vault-fixtures", app.config().identifier));
-        ProtectedVaultDirectory::open_or_create(&root).ok()
+        let root = ProtectedVaultDirectory::open_or_create(&root).ok()?;
+        PrimaryVault::open(root).ok()
     });
-    app.manage(Storage(directory));
+    app.manage(Storage::new(owner));
+}
+
+pub fn watch(window: &WebviewWindow) {
+    let Some(storage) = window.try_state::<Storage>() else {
+        return;
+    };
+    let (Some(owner), Ok(hwnd)) = (&storage.owner, window.hwnd()) else {
+        return;
+    };
+    // SAFETY: setup is on the main window's creating thread and the window is live.
+    let watching = unsafe { crate::windows_lifecycle::register(hwnd.0, Arc::clone(owner)) };
+    storage.watching.store(watching, Ordering::Release);
+    let app = window.app_handle().clone();
+    window.on_window_event(move |event| {
+        if matches!(
+            event,
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+        ) {
+            if let Some(storage) = app.try_state::<Storage>() {
+                storage.watching.store(false, Ordering::Release);
+            }
+            revoke(&app);
+        }
+    });
+}
+
+pub fn revoke<R: Runtime>(source: &impl Manager<R>) {
+    if let Some(storage) = source.try_state::<Storage>() {
+        let mut document = storage
+            .document
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        *document = None;
+        if let Some(owner) = &storage.owner {
+            owner.lock();
+        }
+    }
+}
+
+pub fn publish_document(window: &WebviewWindow, url: &Url) {
+    if !accepts_bundled_main(window.label(), url, tauri::is_dev()) {
+        return;
+    }
+    let Some(state) = window.try_state::<Storage>() else {
+        return;
+    };
+    let Ok(id) = new_vault_id() else {
+        return;
+    };
+    let Ok(mut document) = state.document.lock() else {
+        return;
+    };
+    *document = Some(id);
+    drop(document);
+    if window
+        .eval(format!("window.__PM_VAULT_DOCUMENT__ = '{id}';"))
+        .is_err()
+    {
+        revoke(window);
+    }
 }
 
 pub fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     if tauri::is_dev() {
         builder
     } else {
-        builder.invoke_handler(tauri::generate_handler![desktop_storage_status])
+        builder.invoke_handler(dispatch)
     }
 }
 
@@ -29,25 +114,143 @@ fn accepts_bundled_main(label: &str, url: &Url, is_dev: bool) -> bool {
     !is_dev && label == "main" && super::bundled_page(url)
 }
 
-#[tauri::command]
-fn desktop_storage_status<R: Runtime>(
-    webview: Webview<R>,
-    storage: State<'_, Storage>,
-    request: Request<'_>,
-) -> Result<&'static str, &'static str> {
+fn authorize<R: Runtime>(webview: &Webview<R>) -> Result<(), &'static str> {
     let url = webview.url().map_err(|_| "DENIED")?;
     if !accepts_bundled_main(webview.label(), &url, tauri::is_dev()) {
         return Err("DENIED");
     }
-    if !matches!(request.body(), InvokeBody::Json(body) if body.as_object().is_some_and(|map| map.is_empty()))
-    {
+    Ok(())
+}
+
+fn dispatch<R: Runtime>(invoke: Invoke<R>) -> bool {
+    let command = invoke.message.command();
+    if !matches!(
+        command,
+        "desktop_storage_status"
+            | "desktop_vault_status"
+            | "desktop_create_sample"
+            | "desktop_unlock_sample"
+            | "desktop_lock"
+    ) {
+        return false;
+    }
+    let webview = invoke.message.webview_ref();
+    let setup =
+        authorize(webview).and_then(|()| webview.try_state::<Storage>().ok_or("UNAVAILABLE"));
+    let storage = match setup {
+        Ok(storage) => storage,
+        Err(error) => {
+            invoke.resolver.reject(error);
+            return true;
+        }
+    };
+    if command == "desktop_storage_status" {
+        if matches!(invoke.message.payload(), InvokeBody::Json(body) if body.as_object().is_some_and(|map| map.is_empty()))
+        {
+            invoke.resolver.resolve(if storage.owner.is_some() {
+                "ready"
+            } else {
+                "unavailable"
+            });
+        } else {
+            invoke.resolver.reject("INVALID_REQUEST");
+        }
+        return true;
+    }
+    // Capture authorization before scheduling any blocking work. A queued request must retain its
+    // admission if Windows locks, the page reloads, or the user locks the vault.
+    let (owner, admission) = match admit(&invoke.message, &storage) {
+        Ok(value) => value,
+        Err(error) => {
+            invoke.resolver.reject(error);
+            return true;
+        }
+    };
+    match command {
+        "desktop_vault_status" => {
+            let status = match owner.status() {
+                PrimaryVaultStatus::Missing => "new",
+                PrimaryVaultStatus::Locked => "locked",
+                PrimaryVaultStatus::Unlocked => "unlocked",
+            };
+            invoke.resolver.resolve((status, admission.ticket()));
+        }
+        "desktop_lock" => {
+            owner.lock();
+            invoke.resolver.resolve(());
+        }
+        "desktop_create_sample" => invoke.resolver.respond_async(async move {
+            run_operation(move || owner.create(SAMPLE_PASSPHRASE))
+                .await
+                .map_err(InvokeError::from)
+        }),
+        "desktop_unlock_sample" => invoke.resolver.respond_async(async move {
+            run_operation(move || owner.unlock(SAMPLE_PASSPHRASE, admission))
+                .await
+                .map_err(InvokeError::from)
+        }),
+        _ => unreachable!(),
+    }
+    true
+}
+
+fn admit<R: Runtime>(
+    message: &InvokeMessage<R>,
+    storage: &Storage,
+) -> Result<(Arc<PrimaryVault>, UnlockAdmission), &'static str> {
+    let InvokeBody::Json(body) = message.payload() else {
+        return Err("INVALID_REQUEST");
+    };
+    let args = body.as_object().ok_or("INVALID_REQUEST")?;
+    let is_unlock = message.command() == "desktop_unlock_sample";
+    let id = args
+        .get("document")
+        .and_then(|arg| arg.as_str())
+        .filter(|id| id.len() == 36)
+        .and_then(|id| Uuid::try_parse(id).ok())
+        .ok_or("INVALID_REQUEST")?;
+    if args.len() != 1 + usize::from(is_unlock) {
         return Err("INVALID_REQUEST");
     }
-    Ok(if storage.0.is_some() {
-        "ready"
+    let requested = if is_unlock {
+        Some(
+            args.get("admission")
+                .and_then(|arg| arg.as_str())
+                .filter(|arg| arg.len() <= 41)
+                .ok_or("INVALID_REQUEST")?,
+        )
     } else {
-        "unavailable"
-    })
+        None
+    };
+    let document = storage.document.lock().map_err(|_| "UNAVAILABLE")?;
+    if *document != Some(id) {
+        return Err("DENIED");
+    }
+    if !storage.watching.load(Ordering::Acquire) {
+        return Err("UNAVAILABLE");
+    }
+    let owner = storage.owner.clone().ok_or("UNAVAILABLE")?;
+    let admission = owner.admission();
+    if requested.is_some_and(|requested| requested != admission.ticket()) {
+        return Err("STALE");
+    }
+    Ok((owner, admission))
+}
+
+async fn run_operation(
+    operation: impl FnOnce() -> Result<(), SessionError> + Send + 'static,
+) -> Result<(), &'static str> {
+    tauri::async_runtime::spawn_blocking(operation)
+        .await
+        .map_err(|_| "UNAVAILABLE")?
+        .map_err(|err| match err {
+            SessionError::Busy | SessionError::Vault(VaultError::Busy) => "BUSY",
+            SessionError::RetryAfter(_) => "RETRY",
+            SessionError::Locked => "LOCKED",
+            SessionError::AlreadyUnlocked => "ALREADY_UNLOCKED",
+            SessionError::Vault(VaultError::AlreadyExists) => "ALREADY_EXISTS",
+            _ => "UNAVAILABLE",
+        })
 }
 
 #[cfg(test)]
@@ -91,8 +294,8 @@ mod tests {
             WebviewWindowBuilder::new(&app, "main", WebviewUrl::External(bundled_url.clone()))
                 .build()
                 .unwrap();
-        let request = |url, body| InvokeRequest {
-            cmd: "desktop_storage_status".into(),
+        let request = |command: &str, url, body| InvokeRequest {
+            cmd: command.into(),
             callback: CallbackFn(0),
             error: CallbackFn(1),
             url,
@@ -101,33 +304,76 @@ mod tests {
             invoke_key: test::INVOKE_KEY.into(),
         };
         let empty = || InvokeBody::Json("{}".parse().unwrap());
-        assert!(test::get_ipc_response(&other, request(bundled_url.clone(), empty())).is_err());
-        for origin in ["http://127.0.0.1:1420/", "https://other.example.test/"] {
-            let origin = Url::parse(origin).unwrap();
-            assert!(test::get_ipc_response(&main, request(origin, empty())).is_err());
+        for command in [
+            "desktop_storage_status",
+            "desktop_vault_status",
+            "desktop_create_sample",
+            "desktop_unlock_sample",
+            "desktop_lock",
+        ] {
+            assert!(
+                test::get_ipc_response(&other, request(command, bundled_url.clone(), empty()))
+                    .is_err()
+            );
+            for origin in ["http://127.0.0.1:1420/", "https://other.example.test/"] {
+                let origin = Url::parse(origin).unwrap();
+                assert!(test::get_ipc_response(&main, request(command, origin, empty())).is_err());
+            }
         }
         if tauri::is_dev() {
             prepare(&app);
             assert!(app.try_state::<Storage>().is_none());
-            assert!(test::get_ipc_response(&main, request(bundled_url, empty())).is_err());
+            assert!(test::get_ipc_response(
+                &main,
+                request("desktop_vault_status", bundled_url, empty())
+            )
+            .is_err());
         } else {
-            app.manage(Storage(None));
+            let storage = Storage::new(None);
+            *storage.document.lock().unwrap() = Some(Uuid::nil());
+            app.manage(storage);
             test::assert_ipc_response(
                 &main,
-                request(bundled_url.clone(), empty()),
+                request("desktop_storage_status", bundled_url.clone(), empty()),
                 Ok("unavailable"),
             );
             let unexpected = InvokeBody::Json(r#"{"path":"unexpected"}"#.parse().unwrap());
             test::assert_ipc_response(
                 &main,
-                request(bundled_url.clone(), unexpected),
+                request("desktop_create_sample", bundled_url.clone(), unexpected),
                 Err("INVALID_REQUEST"),
             );
             let oversized = InvokeBody::Raw(vec![0; 4096]);
             test::assert_ipc_response(
                 &main,
-                request(bundled_url, oversized),
+                request("desktop_unlock_sample", bundled_url.clone(), oversized),
                 Err("INVALID_REQUEST"),
+            );
+            test::assert_ipc_response(
+                &main,
+                request(
+                    "desktop_unlock_sample",
+                    bundled_url.clone(),
+                    InvokeBody::Json(
+                        r#"{"document":"00000000-0000-0000-0000-000000000000","admission":"0"}"#
+                            .parse()
+                            .unwrap(),
+                    ),
+                ),
+                Err("UNAVAILABLE"),
+            );
+            test::assert_ipc_response(
+                &main,
+                request(
+                    "desktop_vault_status",
+                    bundled_url,
+                    InvokeBody::Json(
+                        r#"{"document":"00000000-0000-0000-0000-000000000001"}"#
+                            .parse()
+                            .unwrap(),
+                    ),
+                ),
+                Err("DENIED"),
             );
         }
     }
@@ -135,11 +381,11 @@ mod tests {
     #[cfg(feature = "custom-protocol")]
     #[test]
     #[ignore = "requires Windows WebView2 and a desktop session"]
-    fn bundled_webview_calls_the_storage_preflight() {
+    fn bundled_webview_creates_unlocks_and_revokes_the_sample_vault() {
         use std::{
             sync::{
                 atomic::{AtomicBool, Ordering},
-                mpsc, Arc,
+                mpsc, Arc, Mutex,
             },
             thread,
             time::Duration,
@@ -150,31 +396,140 @@ mod tests {
         let profile = fixture.path().join("webview-profile");
         let received_ready = Arc::new(AtomicBool::new(false));
         let observed = Arc::clone(&received_ready);
+        let phase = Arc::new(Mutex::new(String::from("startup")));
+        let last_phase = Arc::clone(&phase);
         let app = register(Builder::default().any_thread())
             .setup(move |app| {
-                app.manage(Storage(Some(ProtectedVaultDirectory::open_or_create(&directory)?)));
-                crate::main_window(app)?
+                let root = ProtectedVaultDirectory::open_or_create(&directory)?;
+                app.manage(Storage::new(Some(PrimaryVault::open(root)?)));
+                let window = crate::main_window(app)?
                     .visible(false)
                     .data_directory(profile)
                     .initialization_script(r#"
                         document.addEventListener('DOMContentLoaded', async () => {
+                            const delay = () => new Promise(resolve => setTimeout(resolve, 50));
+                            const waitFor = async condition => {
+                                const deadline = Date.now() + 20000;
+                                while (!condition()) {
+                                    if (Date.now() > deadline) throw new Error('fixture timeout');
+                                    await delay();
+                                }
+                            };
+                            const heading = () => document.querySelector('h1')?.textContent;
+                            const button = label => [...document.querySelectorAll('button')]
+                                .find(item => !item.disabled && item.textContent === label);
+                            const click = async label => {
+                                await waitFor(() => button(label));
+                                button(label).click();
+                            };
+                            const invoke = window.__TAURI__.core.invoke;
                             try {
-                                const status = await window.__TAURI_INTERNALS__.invoke('desktop_storage_status');
-                                document.title = status === 'ready' ? 'Storage test passed' : 'Storage test failed';
+                                if (await invoke('desktop_storage_status') !== 'ready') throw new Error();
+                                await waitFor(() => window.__PM_VAULT_DOCUMENT__);
+                                const args = { document: window.__PM_VAULT_DOCUMENT__ };
+                                const [initial] = await invoke('desktop_vault_status', args);
+                                if (initial === 'locked') {
+                                    const previous = window.name;
+                                    window.name = '';
+                                    if (!previous || previous === args.document) throw new Error();
+                                    try {
+                                        await invoke('desktop_unlock_sample', { document: previous, admission: '0' });
+                                        throw new Error();
+                                    } catch (error) {
+                                        if (error !== 'DENIED') throw error;
+                                    }
+                                    await waitFor(() => heading() === 'Sample vault locked');
+                                    document.title = 'Vault fixture passed';
+                                    return;
+                                }
+                                if (initial !== 'new' || document.querySelector('input')) throw new Error();
+                                document.title = 'Vault fixture create';
+                                await waitFor(() => button('Create sample vault'));
+                                if (document.querySelector('input') || document.documentElement.scrollWidth > innerWidth) throw new Error();
+                                await click('Create sample vault');
+                                await click('Unlock sample vault');
+                                await waitFor(() => heading() === 'Sample vault unlocked');
+                                document.title = 'Vault fixture suspend';
+                                await waitFor(() => heading() === 'Sample vault locked');
+                                const [, blockedAdmission] = await invoke('desktop_vault_status', args);
+                                try {
+                                    await invoke('desktop_unlock_sample', { ...args, admission: blockedAdmission });
+                                    throw new Error();
+                                } catch (error) {
+                                    if (error !== 'LOCKED') throw error;
+                                }
+                                document.title = 'Vault fixture resume';
+                                await waitFor(() => window.fixtureResumed);
+                                const [, resumedAdmission] = await invoke('desktop_vault_status', args);
+                                if (resumedAdmission === blockedAdmission) throw new Error();
+                                await invoke('desktop_unlock_sample', { ...args, admission: resumedAdmission });
+                                await waitFor(() => heading() === 'Sample vault unlocked');
+                                document.title = 'Vault fixture Windows lock';
+                                await waitFor(() => heading() === 'Sample vault locked');
+                                const [, sessionBlocked] = await invoke('desktop_vault_status', args);
+                                try {
+                                    await invoke('desktop_unlock_sample', { ...args, admission: sessionBlocked });
+                                    throw new Error();
+                                } catch (error) {
+                                    if (error !== 'LOCKED') throw error;
+                                }
+                                document.title = 'Vault fixture Windows unlock';
+                                await waitFor(() => window.fixtureSessionAvailable);
+                                const [, sessionAvailable] = await invoke('desktop_vault_status', args);
+                                await invoke('desktop_unlock_sample', { ...args, admission: sessionAvailable });
+                                await waitFor(() => heading() === 'Sample vault unlocked');
+                                const [, staleAdmission] = await invoke('desktop_vault_status', args);
+                                await click('Lock sample vault');
+                                await waitFor(() => heading() === 'Sample vault locked');
+                                try {
+                                    await invoke('desktop_unlock_sample', { ...args, admission: staleAdmission });
+                                    throw new Error();
+                                } catch (error) {
+                                    if (error !== 'STALE') throw error;
+                                }
+                                await click('Unlock sample vault');
+                                await waitFor(() => heading() === 'Sample vault unlocked');
+                                document.title = 'Vault fixture reload';
+                                window.name = args.document;
+                                location.reload();
                             } catch {
-                                document.title = 'Storage test failed';
+                                document.title = 'Vault fixture failed';
                             }
                         }, { once: true });
                     "#)
                     .on_document_title_changed(move |window, title| match title.as_str() {
-                        "Storage test passed" => {
+                        "Vault fixture passed" => {
                             observed.store(true, Ordering::Release);
                             window.app_handle().exit(0);
                         }
-                        "Storage test failed" => window.app_handle().exit(1),
+                        "Vault fixture failed" => window.app_handle().exit(1),
+                        "Vault fixture suspend" | "Vault fixture resume" => {
+                            use windows_sys::Win32::UI::WindowsAndMessaging::{PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SendMessageW, WM_POWERBROADCAST};
+                            *last_phase.lock().unwrap() = title.clone();
+                            let resumed = title == "Vault fixture resume";
+                            let event = if resumed { PBT_APMRESUMEAUTOMATIC } else { PBT_APMSUSPEND };
+                            // SAFETY: this test is on the creating thread and sends only a benign lifecycle message to its disposable live window.
+                            unsafe { SendMessageW(window.hwnd().unwrap().0, WM_POWERBROADCAST, event as usize, 0) };
+                            if resumed { window.eval("window.fixtureResumed = true").unwrap(); }
+                        }
+                        "Vault fixture Windows lock" | "Vault fixture Windows unlock" => {
+                            use windows_sys::Win32::{System::{RemoteDesktop::ProcessIdToSessionId, Threading::GetCurrentProcessId}, UI::WindowsAndMessaging::{SendMessageW, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK}};
+                            *last_phase.lock().unwrap() = title.clone();
+                            let unlocked = title == "Vault fixture Windows unlock";
+                            let event = if unlocked { WTS_SESSION_UNLOCK } else { WTS_SESSION_LOCK };
+                            let mut session = 0;
+                            // SAFETY: this test queries its own process session and sends one benign message to its live fixture window.
+                            unsafe {
+                                assert_ne!(ProcessIdToSessionId(GetCurrentProcessId(), &mut session), 0);
+                                SendMessageW(window.hwnd().unwrap().0, WM_WTSSESSION_CHANGE, event as usize, session as isize);
+                            }
+                            if unlocked { window.eval("window.fixtureSessionAvailable = true").unwrap(); }
+                        }
+                        "Vault fixture create" | "Vault fixture reload" => *last_phase.lock().unwrap() = title,
                         _ => (),
                     })
                     .build()?;
+                watch(&window);
                 Ok(())
             })
             .build(tauri::generate_context!())
@@ -182,14 +537,14 @@ mod tests {
         let handle = app.handle().clone();
         let (finished, wait) = mpsc::channel();
         let timeout = thread::spawn(move || {
-            if wait.recv_timeout(Duration::from_secs(20)).is_err() {
+            if wait.recv_timeout(Duration::from_secs(70)).is_err() {
                 handle.exit(2);
             }
         });
         let exit = app.run_return(|_, _| {});
         let _ = finished.send(());
         timeout.join().unwrap();
-        assert_eq!(exit, 0);
+        assert_eq!(exit, 0, "last phase: {}", phase.lock().unwrap());
         assert!(received_ready.load(Ordering::Acquire));
     }
 }

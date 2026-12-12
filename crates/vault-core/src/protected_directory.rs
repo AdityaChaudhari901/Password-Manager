@@ -112,9 +112,7 @@ impl ProtectedVaultDirectory {
         }
 
         let account = process_account()?;
-        let permissions = SecurityDescriptor::from_sddl(&format!(
-            "O:{account}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{account})"
-        ))?;
+        let permissions = private_permissions(&account)?;
         qualified.push(name);
         // Publication needs write sharing on its private destination parent.
         let open_root =
@@ -142,6 +140,25 @@ impl ProtectedVaultDirectory {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    pub(crate) fn revalidate(&self) -> Result<(), VaultError> {
+        let directory = self._directories.last().ok_or(VaultError::InvalidPath)?;
+        let account = process_account()?;
+        if directory.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || volume_path(directory)? != self.path
+            || SecurityDescriptor::read(directory)?.sddl()?
+                != private_permissions(&account)?.sddl()?
+        {
+            return Err(VaultError::InvalidPath);
+        }
+        check_descendants(&self.path, &account)
+    }
+}
+
+fn private_permissions(account: &str) -> Result<SecurityDescriptor, VaultError> {
+    SecurityDescriptor::from_sddl(&format!(
+        "O:{account}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{account})"
+    ))
 }
 
 fn volume_path(directory: &File) -> Result<PathBuf, VaultError> {

@@ -313,7 +313,7 @@ fn generations_path(root: &Path, id: Uuid) -> PathBuf {
     root.join(format!(".generations-{id}"))
 }
 
-fn selected_root(root: &Path, id: Uuid, selected: Option<Uuid>) -> PathBuf {
+pub(crate) fn selected_root(root: &Path, id: Uuid, selected: Option<Uuid>) -> PathBuf {
     selected
         .filter(|generation| !generation.is_nil())
         .map_or_else(

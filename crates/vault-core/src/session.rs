@@ -198,17 +198,29 @@ impl VaultSession {
     }
 
     pub fn unlock(&self, passphrase: &[u8]) -> Result<(), SessionError> {
-        self.unlock_with(|| Vault::open(&self.root, self.id, passphrase))
+        self.unlock_if(passphrase, |_| true)
+    }
+
+    pub(crate) fn unlock_if(
+        &self,
+        passphrase: &[u8],
+        admitted: impl FnOnce(u64) -> bool,
+    ) -> Result<(), SessionError> {
+        self.unlock_with(admitted, || Vault::open(&self.root, self.id, passphrase))
     }
 
     fn unlock_with(
         &self,
+        admitted: impl FnOnce(u64) -> bool,
         open: impl FnOnce() -> Result<Vault, VaultError>,
     ) -> Result<(), SessionError> {
         let generation = {
             let mut state = self.shared.state();
             let now = (self.shared.now)();
             state.expire(now);
+            if !admitted(state.generation) {
+                return Err(SessionError::Locked);
+            }
             if state.busy {
                 return Err(SessionError::Busy);
             }
@@ -235,7 +247,13 @@ impl VaultSession {
     }
 
     pub fn lock(&self) {
-        self.shared.state().revoke();
+        self.revoke(|| {});
+    }
+
+    pub(crate) fn revoke(&self, invalidate_admission: impl FnOnce()) {
+        let mut state = self.shared.state();
+        invalidate_admission();
+        state.revoke();
         self.shared.changed.notify_one();
     }
 
@@ -256,6 +274,12 @@ impl VaultSession {
         } else {
             SessionStatus::Locked
         }
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        let mut state = self.shared.state();
+        state.expire((self.shared.now)());
+        state.generation
     }
 
     pub fn list_credentials(

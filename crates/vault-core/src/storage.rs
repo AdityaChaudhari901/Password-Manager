@@ -13,8 +13,8 @@ use password_manager_crypto_core::WRAPPED_KEY_LEN;
 use tempfile::{Builder, TempDir};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle, MOVEFILE_REPLACE_EXISTING,
-    MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    GetFileInformationByHandle, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 
 use crate::VaultError;
@@ -121,10 +121,19 @@ fn require_file(path: &Path) -> Result<(), VaultError> {
 }
 
 pub(crate) fn managed_file(path: &Path, write: bool) -> Result<File, VaultError> {
+    open_managed_file(
+        path,
+        write,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    )
+}
+
+fn open_managed_file(path: &Path, write: bool, share: u32) -> Result<File, VaultError> {
     let file = OpenOptions::new()
         .read(true)
         .write(write)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .share_mode(share)
         .open(path)?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the file handle remains open and info is writable for the Win32 call.
@@ -141,7 +150,7 @@ pub(crate) fn managed_file(path: &Path, write: bool) -> Result<File, VaultError>
 }
 
 pub(crate) fn lock_file(path: &Path) -> Result<File, VaultError> {
-    let file = managed_file(path, true)?;
+    let file = open_managed_file(path, true, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(VaultError::Busy),

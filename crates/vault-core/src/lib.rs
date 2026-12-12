@@ -5,6 +5,9 @@
 mod backup;
 mod connection;
 mod credentials;
+mod primary;
+#[cfg(test)]
+mod primary_tests;
 mod protected_directory;
 mod rewrap;
 mod schema;
@@ -18,6 +21,7 @@ pub use credentials::{CredentialInput, CredentialMetadata};
 use password_manager_crypto_core::{
     CryptoError, DatabaseKey, generate_database_key, unwrap_key, wrap_key,
 };
+pub use primary::{PrimaryVault, PrimaryVaultStatus, UnlockAdmission};
 pub use protected_directory::ProtectedVaultDirectory;
 use rusqlite::{Connection, OpenFlags};
 pub use session::{SessionError, SessionStatus, SystemEvent, VaultSession};

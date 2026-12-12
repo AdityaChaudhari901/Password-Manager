@@ -1,7 +1,13 @@
 {
   "identifier": "desktop-storage",
-  "description": "Read only the native storage preflight result in the main desktop webview.",
+  "description": "Inspect and operate the synthetic desktop vault in the bundled main webview.",
   "platforms": ["windows"],
   "webviews": ["main"],
-  "permissions": ["allow-desktop-storage-status"]
+  "permissions": [
+    "allow-desktop-storage-status",
+    "allow-desktop-vault-status",
+    "allow-desktop-create-sample",
+    "allow-desktop-unlock-sample",
+    "allow-desktop-lock"
+  ]
 }

@@ -56,6 +56,12 @@ The repository user approved the [desktop trust boundary](DESKTOP_TRUST_REVIEW.m
 
 The bundled Windows app resolves an isolated synthetic vault root through Tauri’s local app-data API. The `main` webview can request a fixed storage readiness result. Tauri’s command manifest grants exactly that permission. The loopback development runtime skips provisioning and handler registration. A startup readiness result is a snapshot. Check relevant storage again at an operation’s use boundary before adding commands that handle credentials. [Tauri capabilities](https://v2.tauri.app/security/capabilities/)
 
+## M3.1 — Synthetic desktop ownership and revocation
+
+The protected desktop root holds one native owner lease. On create, publish a fresh random vault ID and its encrypted repository together in a single staged `primary` directory. Read the bounded ID on restart and open the selection locked. A damaged selection is reported as unavailable. The bundled development app uses a public fixture passphrase held in Rust and has no passphrase input. The sample root is for synthetic data only.
+
+Manual lock, reload, window close, Windows session changes, and suspend or resume revoke pending unlock admission. Tauri checks the bundled webview and its current native-issued document ID before scheduling work. An unlock also carries the generation last displayed by the UI. The owner checks it under the Rust session lock that admits authentication. The Windows notification receiver must register before the desktop enables fixture unlock. [Desktop trust contract](DESKTOP_TRUST_REVIEW.md) · [Windows session notifications](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change) · [Windows power notifications](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registersuspendresumenotification)
+
 ## M0.4 — Windows SQLCipher build trial
 
 Use rusqlite 0.43.0 with `bundled-sqlcipher-vendored-openssl` in a test-only workspace member. This lets Cargo pin the SQLCipher sources and OpenSSL together and avoids a separately provisioned SQLCipher or OpenSSL installation. The Windows build uses the MSVC toolset and Perl. The desktop and extension do not depend on the test crate. [rusqlite build options](https://docs.rs/crate/rusqlite/0.43.0/source/README.md)

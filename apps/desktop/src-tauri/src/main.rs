@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 mod storage_status;
+#[cfg(windows)]
+mod windows_lifecycle;
 
 fn bundled_page(url: &tauri::Url) -> bool {
     url.scheme() == "http"
@@ -22,24 +24,42 @@ fn main_window(
             "missing main window configuration",
         )
     })?;
+    #[cfg(windows)]
+    let handle = app.handle().clone();
     Ok(tauri::WebviewWindowBuilder::from_config(app, window)?
-        .on_navigation(|url| {
+        .on_navigation(move |url| {
             if tauri::is_dev() {
                 url.scheme() == "http"
                     && url.host_str() == Some("127.0.0.1")
                     && url.port() == Some(1420)
             } else {
-                bundled_page(url)
+                let allowed = bundled_page(url);
+                #[cfg(windows)]
+                if allowed {
+                    storage_status::revoke(&handle);
+                }
+                allowed
             }
         })
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny))
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .on_page_load(|_window, _payload| {
+            #[cfg(windows)]
+            match _payload.event() {
+                tauri::webview::PageLoadEvent::Started => storage_status::revoke(&_window),
+                tauri::webview::PageLoadEvent::Finished => {
+                    storage_status::publish_document(&_window, _payload.url())
+                }
+            }
+        }))
 }
 
 fn main() {
     let builder = tauri::Builder::default().setup(|app| {
         #[cfg(windows)]
         storage_status::prepare(app);
-        main_window(app)?.build()?;
+        let _window = main_window(app)?.build()?;
+        #[cfg(windows)]
+        storage_status::watch(&_window);
         Ok(())
     });
     #[cfg(windows)]

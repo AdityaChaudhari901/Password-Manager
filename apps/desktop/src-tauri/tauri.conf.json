@@ -9,6 +9,7 @@
     "frontendDist": "../dist"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [{ "label": "main", "title": "Password Manager — Development", "create": false }],
     "security": {
       "capabilities": ["desktop-storage"],

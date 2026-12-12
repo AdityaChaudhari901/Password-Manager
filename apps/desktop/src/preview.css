@@ -92,6 +92,13 @@ body {
   cursor: pointer;
   font-weight: 600;
 }
+.preview button:disabled {
+  cursor: wait;
+  opacity: 0.8;
+}
+.sample-error {
+  padding-block-start: 0;
+}
 .preview :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
