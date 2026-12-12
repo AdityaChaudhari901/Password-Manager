@@ -8,6 +8,56 @@ use crate::{
 const SAMPLE: &[u8] = b"public synthetic onboarding fixture";
 
 #[test]
+fn primary_backup_requires_current_locked_admission_and_keeps_existing_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = ProtectedVaultDirectory::open_or_create(&temp.path().join("source")).unwrap();
+    let owner = PrimaryVault::open(root).unwrap();
+    owner.create(SAMPLE).unwrap();
+    let locked = owner.admission();
+    owner.unlock(SAMPLE, locked).unwrap();
+    let name = std::ffi::OsStr::new("sample.pmbk");
+    assert!(matches!(
+        owner.prepare_backup_destination(owner.admission(), temp.path()),
+        Err(SessionError::AlreadyUnlocked)
+    ));
+    owner.lock();
+    assert!(matches!(
+        owner.prepare_backup_destination(locked, temp.path()),
+        Err(SessionError::Locked)
+    ));
+    assert!(!temp.path().join("Password Manager Backups").exists());
+    let admission = owner.admission();
+    assert!(matches!(
+        owner.prepare_backup_destination(admission, &temp.path().join("source")),
+        Err(SessionError::Vault(VaultError::InvalidPath))
+    ));
+    let unsafe_folder = temp.path().join("unsafe");
+    fs::create_dir(&unsafe_folder).unwrap();
+    fs::create_dir(unsafe_folder.join("Password Manager Backups")).unwrap();
+    assert!(matches!(
+        owner.prepare_backup_destination(admission, &unsafe_folder),
+        Err(SessionError::Vault(VaultError::InvalidPath))
+    ));
+    let chosen = temp.path().join("selected");
+    fs::create_dir(&chosen).unwrap();
+    let destination = owner
+        .prepare_backup_destination(admission, &chosen)
+        .unwrap();
+    assert!(fs::rename(&chosen, temp.path().join("replacement")).is_err());
+    owner
+        .backup_sample(admission, SAMPLE, &destination, name)
+        .unwrap();
+    let target = chosen.join("Password Manager Backups").join(name);
+    let original = fs::read(&target).unwrap();
+    assert!(original.starts_with(b"PMBK"));
+    assert!(matches!(
+        owner.backup_sample(admission, SAMPLE, &destination, name),
+        Err(SessionError::Vault(VaultError::AlreadyExists))
+    ));
+    assert!(original == fs::read(target).unwrap());
+}
+
+#[test]
 fn changing_metadata_preserves_the_existing_secret_fields() {
     use crate::{CredentialFields, CredentialInput, Vault, new_vault_id};
 

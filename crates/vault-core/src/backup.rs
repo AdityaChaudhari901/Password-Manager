@@ -133,6 +133,16 @@ pub fn create_backup(
     passphrase: &[u8],
     destination: &Path,
 ) -> Result<(), VaultError> {
+    create_backup_checked(root, id, passphrase, destination, storage::publish_file)
+}
+
+pub(crate) fn create_backup_checked(
+    root: &Path,
+    id: Uuid,
+    passphrase: &[u8],
+    destination: &Path,
+    publish: impl FnOnce(&Path, &Path) -> Result<(), VaultError>,
+) -> Result<(), VaultError> {
     if !destination
         .extension()
         .and_then(|ext| ext.to_str())
@@ -140,11 +150,11 @@ pub fn create_backup(
         || destination
             .file_name()
             .and_then(|name| name.to_str())
-            .is_none_or(|name| name.contains(':'))
+            .is_none_or(|name| name.contains(':') || name.ends_with(['.', ' ']))
     {
         return Err(VaultError::InvalidPath);
     }
-    create_backup_with(root, id, passphrase, destination, archive::write)
+    create_backup_with(root, id, passphrase, destination, archive::write, publish)
 }
 
 fn create_backup_with(
@@ -153,6 +163,7 @@ fn create_backup_with(
     passphrase: &[u8],
     destination: &Path,
     write: impl FnOnce(&VaultFiles, Uuid, u64, &DatabaseKey, &mut File) -> Result<(), VaultError>,
+    publish: impl FnOnce(&Path, &Path) -> Result<(), VaultError>,
 ) -> Result<(), VaultError> {
     let parent = destination.parent().ok_or(VaultError::InvalidPath)?;
     storage::validate_root(parent)?;
@@ -174,7 +185,7 @@ fn create_backup_with(
     drop(writer);
     let staged = archive::read(root, &temporary, Some(id), passphrase)?;
     schema::require_current(inspect_staged(&staged.files, id, &staged.key)?.0)?;
-    storage::publish_file(&temporary, destination)
+    publish(&temporary, destination)
 }
 
 /// Authenticates and prepares a backup for creating a vault in a new installation.

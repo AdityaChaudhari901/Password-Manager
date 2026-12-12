@@ -500,3 +500,24 @@ The test-first parser check exited 101 because a valid request was rejected befo
 Impeccable’s local context engine was unavailable. The UI used `PRODUCT.md`, `DESIGN.md` and the skill’s hardening references directly. The renderer uses the existing 750 ms status polling to clear an already visible sample on native lock. Physical Windows lifecycle delivery, a visual pass across themes and zoom levels, and independent security review remain open.
 
 **Next task — Continue M3.1.** Connect encrypted backup creation to the trusted desktop controls using synthetic vaults and native file selection. Restore and settings follow within M3.1.
+
+## M3.1 — Synthetic desktop encrypted backup
+
+**Status** — Verified on Windows x64, 2026-12-12. This closes the backup creation slice of M3.1.
+
+The locked sample vault offers a native Windows folder picker. Rust pins the chosen local directory and creates or checks its protected `Password Manager Backups` subfolder. It then writes and verifies one encrypted `.pmbk` archive and publishes it without replacement. The renderer receives a fixed result and never receives the selected path. [Destination decision](DECISIONS.md#m31--synthetic-desktop-backup-destination)
+
+The focused test initially exited 101 because the backup owner method was missing. The initial desktop compile caught a borrow of the IPC request across its move. The implementation now takes an owned reference to the backup permit before moving the request. Review also found a gap between path selection and pinning and a modal dialog that could run inside the WebView2 callback. Native code pins the directory before the worker starts, posts the dialog from a worker to the window thread, and checks the document again before delivering completion.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test -p desktop --features custom-protocol --offline --locked -- --include-ignored` | Exit 0, eight passed. The disposable bundled WebView2 fixture opened and cancelled the real Windows folder dialog and checked focus on return. It supplied a disposable folder for successful selection, verified the resulting archive through the restore reader, and found none of the scanned fixture plaintext sentinels. It also checked rejection of renderer-supplied paths, requests while unlocked, a revoked picker result, and a destination with unapproved ACLs. |
+| `cargo test --workspace --offline --locked` | Exit 0, 78 passed and one child writer fixture listed as ignored. The owner refused a destination inside the live vault, kept the chosen folder pinned against replacement, kept an existing archive byte for byte, and rejected stale or unlocked admission. Storage tests exercised reparse rejection and cancelled publication after staging. |
+| `cargo test -p desktop --offline --locked` | Exit 0 with seven passed after adding the native-dialog cancellation fixture. |
+| `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` | Both exited 0. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test`, and `node tests/e2e/desktop-preview.mjs` | All exited 0 on the final runs. JavaScript passed 26 tests. The initial Edge run timed out while Rust checks were running. An isolated retry passed without code changes. |
+| `pnpm build` and a production web asset scan | Exit 0 with the Windows executable and Chrome MV3 assets. The eight preview and Rust fixture markers were absent from the web bundle. OpenSSL emitted its previously observed `LNK4099` debug-symbol warnings. |
+
+The Impeccable context engine was unavailable. The UI uses the project’s design guidance and the local hardening references. Physical Windows lock and suspend and independent security review remain open. The desktop backs up a closed synthetic vault and returns only status to the renderer.
+
+**Next task — Continue M3.1.** Connect the existing verified restore staging and explicit confirmation to the trusted desktop UI with synthetic archives. Settings follow within M3.1.

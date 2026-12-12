@@ -12,6 +12,7 @@
     "allow-desktop-list-records",
     "allow-desktop-get-record",
     "allow-desktop-save-record",
-    "allow-desktop-generate-sample"
+    "allow-desktop-generate-sample",
+    "allow-desktop-create-backup"
   ]
 }

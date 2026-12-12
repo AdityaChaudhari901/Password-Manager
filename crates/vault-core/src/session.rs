@@ -293,6 +293,22 @@ impl VaultSession {
         (state.deadline.is_some() && current(state.generation)).then(publish)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn while_locked<T>(
+        &self,
+        current: impl FnOnce(u64) -> bool,
+        apply: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let mut state = self.shared.state();
+        state.expire((self.shared.now)());
+        (state.deadline.is_none() && current(state.generation)).then(apply)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn backup_selection(&self) -> (&std::path::Path, Uuid) {
+        (&self.root, self.id)
+    }
+
     pub fn list_credentials(
         &self,
         query: &str,

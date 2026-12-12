@@ -1,7 +1,8 @@
 use std::{
+    ffi::OsStr,
     fs::File,
     io::Read,
-    path::Path,
+    path::{Component, Path},
     sync::{
         Mutex, MutexGuard, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -206,6 +207,77 @@ impl PrimaryVault {
         self.session.get()?.while_unlocked(
             |generation| self.current_record_admission(admission, generation),
             publish,
+        )
+    }
+
+    pub fn permits_backup(&self, admission: UnlockAdmission) -> bool {
+        self.with_locked_admission(admission, || ()).is_some()
+    }
+
+    /// Bind the native selection before handing the archive work to a worker.
+    pub fn prepare_backup_destination(
+        &self,
+        admission: UnlockAdmission,
+        selected_folder: &Path,
+    ) -> Result<ProtectedVaultDirectory, SessionError> {
+        if self.status() == PrimaryVaultStatus::Unlocked {
+            return Err(SessionError::AlreadyUnlocked);
+        }
+        if !self.permits_backup(admission) {
+            return Err(SessionError::Locked);
+        }
+        Ok(ProtectedVaultDirectory::open_or_create_outside(
+            &selected_folder.join("Password Manager Backups"),
+            Some(self.root.path()),
+        )?)
+    }
+
+    pub fn backup_sample(
+        &self,
+        admission: UnlockAdmission,
+        passphrase: &[u8],
+        destination: &ProtectedVaultDirectory,
+        file_name: &OsStr,
+    ) -> Result<(), SessionError> {
+        let _operation = self.operation()?;
+        if self.status() == PrimaryVaultStatus::Unlocked {
+            return Err(SessionError::AlreadyUnlocked);
+        }
+        if !self.permits_backup(admission) {
+            return Err(SessionError::Locked);
+        }
+        let name = Path::new(file_name);
+        if !matches!(name.components().next(), Some(Component::Normal(part)) if part == file_name) {
+            return Err(VaultError::InvalidPath.into());
+        }
+        self.root.revalidate()?;
+        if destination.path().starts_with(self.root.path())
+            || self.root.path().starts_with(destination.path())
+        {
+            return Err(VaultError::InvalidPath.into());
+        }
+        destination.revalidate()?;
+        let session = self.session.get().ok_or(SessionError::Locked)?;
+        let (root, id) = session.backup_selection();
+        let target = destination.path().join(file_name);
+        backup::create_backup_checked(root, id, passphrase, &target, |pending, target| {
+            self.with_locked_admission(admission, || {
+                destination.revalidate_boundary()?;
+                storage::publish_file(pending, target)
+            })
+            .ok_or(VaultError::AdmissionRevoked)?
+        })?;
+        Ok(())
+    }
+
+    fn with_locked_admission<T>(
+        &self,
+        admission: UnlockAdmission,
+        apply: impl FnOnce() -> T,
+    ) -> Option<T> {
+        self.session.get()?.while_locked(
+            |generation| self.current_record_admission(admission, generation),
+            apply,
         )
     }
 

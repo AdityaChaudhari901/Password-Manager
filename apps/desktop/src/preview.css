@@ -95,6 +95,14 @@ body {
 .sample-error {
   padding-block-start: 0;
 }
+.sample-backup {
+  margin-block-start: 1.75rem;
+  padding-block-start: 1.25rem;
+  border-block-start: 1px solid var(--line);
+}
+.sample-backup-status:empty {
+  margin: 0;
+}
 .preview :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;

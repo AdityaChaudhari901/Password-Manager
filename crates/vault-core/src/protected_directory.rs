@@ -52,6 +52,13 @@ pub struct ProtectedVaultDirectory {
 impl ProtectedVaultDirectory {
     /// The native caller chooses the root inside the platform's local app-data directory.
     pub fn open_or_create(path: &Path) -> Result<Self, VaultError> {
+        Self::open_or_create_outside(path, None)
+    }
+
+    pub(crate) fn open_or_create_outside(
+        path: &Path,
+        excluded: Option<&Path>,
+    ) -> Result<Self, VaultError> {
         validate_disk_path(path)?;
         if path.components().any(|component| match component {
             Component::Normal(part) => part
@@ -114,6 +121,11 @@ impl ProtectedVaultDirectory {
         let account = process_account()?;
         let permissions = private_permissions(&account)?;
         qualified.push(name);
+        if excluded
+            .is_some_and(|source| qualified.starts_with(source) || source.starts_with(&qualified))
+        {
+            return Err(VaultError::InvalidPath);
+        }
         // Publication needs write sharing on its private destination parent.
         let open_root =
             || pin_directory(&qualified, READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE);
@@ -142,6 +154,11 @@ impl ProtectedVaultDirectory {
     }
 
     pub(crate) fn revalidate(&self) -> Result<(), VaultError> {
+        self.revalidate_boundary()?;
+        check_descendants(&self.path, &process_account()?)
+    }
+
+    pub(crate) fn revalidate_boundary(&self) -> Result<(), VaultError> {
         let directory = self._directories.last().ok_or(VaultError::InvalidPath)?;
         let account = process_account()?;
         if directory.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -151,7 +168,7 @@ impl ProtectedVaultDirectory {
         {
             return Err(VaultError::InvalidPath);
         }
-        check_descendants(&self.path, &account)
+        Ok(())
     }
 }
 

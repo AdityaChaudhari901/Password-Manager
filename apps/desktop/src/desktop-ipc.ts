@@ -14,6 +14,7 @@ declare global {
 
 export type VaultAction =
   | 'desktop_create_sample'
+  | 'desktop_create_backup'
   | 'desktop_unlock_sample'
   | 'desktop_lock';
 

@@ -72,6 +72,12 @@ Use the existing locked Serde 1.0.229 package directly in the desktop crate to s
 
 Link the existing workspace password generator into the bundled Windows app. Use the same document and unlocked-session admission for the generation request and its response. Accept only bounded length and character options. Generation has no vault activity and does not refresh idle lock. The standalone sample tool masks the new value until explicit reveal and clears it after 30 seconds, when the panel closes or when the session is revoked. Its value stays out of persisted settings, the vault record editor, and clipboard commands. [Desktop trust contract](DESKTOP_TRUST_REVIEW.md) · [Lifecycle contract](VAULT_LIFECYCLE_REVIEW.md)
 
+## M3.1 — Synthetic desktop backup destination
+
+Offer backup from the locked sample vault. Use the Windows Common Item Dialog to select a local folder and create or validate an access-restricted `Password Manager Backups` child. Rust chooses a fresh `.pmbk` filename and retains the selected directory handles. The renderer sends the current document and locked admission and receives a fixed status. Reuse the verified archive writer and no-replace publication. Recheck destination permissions and the locked admission at publication. Use the Windows bindings already pinned in the workspace. [Recovery contract](BACKUP_RESTORE_REVIEW.md) · [Desktop trust contract](DESKTOP_TRUST_REVIEW.md) · [Windows folder picker](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/ne-shobjidl_core-_fileopendialogoptions)
+
+Declare the existing `windows` 0.62.2 package directly for its COM and Shell bindings. The resolved version and transitive packages remain the same. The package is available under MIT or Apache-2.0. [Package metadata](https://docs.rs/crate/windows/0.62.2/source/Cargo.toml)
+
 ## M0.4 — Windows SQLCipher build trial
 
 Use rusqlite 0.43.0 with `bundled-sqlcipher-vendored-openssl` in a test-only workspace member. This lets Cargo pin the SQLCipher sources and OpenSSL together and avoids a separately provisioned SQLCipher or OpenSSL installation. The Windows build uses the MSVC toolset and Perl. The desktop and extension do not depend on the test crate. [rusqlite build options](https://docs.rs/crate/rusqlite/0.43.0/source/README.md)

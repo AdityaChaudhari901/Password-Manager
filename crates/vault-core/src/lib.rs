@@ -40,6 +40,7 @@ pub enum VaultError {
     IncompatibleSchema,
     MigrationRequired,
     RestoreExpired,
+    AdmissionRevoked,
     Conflict,
     Crypto,
     Storage,
@@ -61,6 +62,7 @@ impl fmt::Display for VaultError {
                 "The vault requires an upgrade with a verified encrypted copy."
             }
             Self::RestoreExpired => "Verify the backup again before restoring it.",
+            Self::AdmissionRevoked => "The authorization expired before the operation finished.",
             Self::Conflict => "The entry changed. Reload it and try again.",
             Self::Crypto => "The vault's cryptographic operation failed.",
             Self::Storage => "The vault storage operation failed.",

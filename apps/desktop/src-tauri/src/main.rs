@@ -5,6 +5,8 @@ mod storage_status;
 #[cfg(windows)]
 mod vault_commands;
 #[cfg(windows)]
+mod windows_backup;
+#[cfg(windows)]
 mod windows_lifecycle;
 
 fn bundled_page(url: &tauri::Url) -> bool {

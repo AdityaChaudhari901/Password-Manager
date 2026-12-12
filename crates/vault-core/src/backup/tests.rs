@@ -179,10 +179,22 @@ fn a_partial_archive_write_publishes_nothing_and_preserves_the_source() {
     );
     assert!(!reserved.exists());
     let target = root.join("partial.pmbk");
-    let failed = create_backup_with(root, ID, PASS, &target, |source, id, now, key, file| {
-        archive::write(source, id, now, key, &mut FullAfterHeader(file, 256))
-    });
+    let failed = create_backup_with(
+        root,
+        ID,
+        PASS,
+        &target,
+        |source, id, now, key, file| {
+            archive::write(source, id, now, key, &mut FullAfterHeader(file, 256))
+        },
+        storage::publish_file,
+    );
     assert_eq!(failed, Err(VaultError::Storage));
+    assert!(!target.exists());
+    let denied = create_backup_checked(root, ID, PASS, &target, |_pending, _target| {
+        Err(VaultError::AdmissionRevoked)
+    });
+    assert_eq!(denied, Err(VaultError::AdmissionRevoked));
     assert!(!target.exists());
     assert_eq!(
         fs::read(root.join(ID.to_string()).join("vault.db")).unwrap(),

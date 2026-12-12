@@ -51,13 +51,17 @@ const actions = {
 
 export function SampleVault() {
   const [view, setView] = useState<View>('checking');
-  const [working, setWorking] = useState(false);
+  const [pending, setPending] = useState<VaultAction>();
   const [error, setError] = useState('');
+  const [backupStatus, setBackupStatus] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
+  const backupButton = useRef<HTMLButtonElement>(null);
+  const restoreBackupFocus = useRef(false);
   const busy = useRef(false);
   const request = useRef(0);
   const admission = useRef<string | undefined>(undefined);
   const [recordTicket, setRecordTicket] = useState<string>();
+  const working = pending !== undefined;
 
   const refresh = useCallback(async () => {
     const version = ++request.current;
@@ -104,6 +108,13 @@ export function SampleVault() {
     if (view !== 'checking') heading.current?.focus();
   }, [view]);
 
+  useEffect(() => {
+    if (!working && restoreBackupFocus.current) {
+      restoreBackupFocus.current = false;
+      backupButton.current?.focus();
+    }
+  }, [working]);
+
   const recordsRevoked = useCallback(() => {
     setRecordTicket(undefined);
     setView('locked');
@@ -118,25 +129,50 @@ export function SampleVault() {
     if (busy.current) return;
     busy.current = true;
     request.current += 1;
-    setWorking(true);
+    const backingUp = action === 'desktop_create_backup';
+    setPending(action);
     setError('');
+    setBackupStatus('');
     try {
-      await invokeDesktop(
+      const result = await invokeDesktop(
         action,
-        action === 'desktop_unlock_sample'
+        action === 'desktop_unlock_sample' || backingUp
           ? { admission: admission.current }
           : {},
       );
+      if (backingUp) {
+        if (result === 'created')
+          setBackupStatus(
+            'Encrypted backup created in the Password Manager Backups subfolder.',
+          );
+        else if (result === 'cancelled') setBackupStatus('Backup cancelled.');
+        else setError('The backup could not finish. Try again.');
+      }
     } catch (failure) {
-      setError(
-        failure === 'LOCKED' || failure === 'STALE'
-          ? 'The unlock was interrupted. Once your Windows session is available, try again.'
-          : 'The vault action could not finish. Try again in a moment.',
-      );
+      const interrupted =
+        failure === 'LOCKED' ||
+        failure === 'STALE' ||
+        failure === 'BACKUP_LOCK_REQUIRED';
+      if (backingUp) {
+        setError(
+          interrupted
+            ? 'Backup was interrupted. Keep the sample vault locked and try again.'
+            : failure === 'INVALID_DESTINATION'
+              ? 'Choose a different local folder. This destination could not be secured.'
+              : 'The backup could not finish. Try a different local folder.',
+        );
+      } else {
+        setError(
+          interrupted
+            ? 'The unlock was interrupted. Once your Windows session is available, try again.'
+            : 'The vault action could not finish. Try again in a moment.',
+        );
+      }
     } finally {
       await refresh();
       busy.current = false;
-      setWorking(false);
+      restoreBackupFocus.current = backingUp;
+      setPending(undefined);
     }
   }
 
@@ -164,8 +200,33 @@ export function SampleVault() {
             disabled={working}
             onClick={() => void run(action.command)}
           >
-            {working ? action.pending : action.label}
+            {pending === action.command ? action.pending : action.label}
           </button>
+        )}
+        {view === 'locked' && (
+          <section
+            className="sample-backup"
+            aria-labelledby="sample-backup-heading"
+          >
+            <h2 id="sample-backup-heading">Encrypted backup</h2>
+            <p>
+              Choose a local folder you keep offline. The app creates a
+              protected Password Manager Backups subfolder.
+            </p>
+            <button
+              ref={backupButton}
+              type="button"
+              disabled={working}
+              onClick={() => void run('desktop_create_backup')}
+            >
+              {pending === 'desktop_create_backup'
+                ? 'Backing up…'
+                : 'Choose backup folder'}
+            </button>
+            <p className="sample-backup-status" role="status">
+              {backupStatus}
+            </p>
+          </section>
         )}
         {view === 'unlocked' && recordTicket && !working && (
           <div key={recordTicket}>

@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -20,6 +21,18 @@ struct Storage {
     owner: Option<Arc<PrimaryVault>>,
     watching: AtomicBool,
     document: Mutex<Option<Uuid>>,
+    backup_busy: Arc<AtomicBool>,
+    #[cfg(all(test, feature = "custom-protocol"))]
+    backup_picker: Mutex<Option<TestPicker>>,
+}
+
+#[cfg(all(test, feature = "custom-protocol"))]
+type TestPicker = Box<dyn FnMut() -> TestSelection + Send>;
+
+#[cfg(all(test, feature = "custom-protocol"))]
+enum TestSelection {
+    CancelNative(PathBuf),
+    Pick(PathBuf),
 }
 
 impl Storage {
@@ -28,6 +41,9 @@ impl Storage {
             owner: owner.map(Arc::new),
             watching: AtomicBool::new(false),
             document: Mutex::new(None),
+            backup_busy: Arc::new(AtomicBool::new(false)),
+            #[cfg(all(test, feature = "custom-protocol"))]
+            backup_picker: Mutex::new(None),
         }
     }
 }
@@ -74,10 +90,10 @@ pub fn revoke<R: Runtime>(source: &impl Manager<R>) {
             .document
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        *document = None;
         if let Some(owner) = &storage.owner {
             owner.lock();
         }
+        *document = None;
     }
 }
 
@@ -132,6 +148,7 @@ fn dispatch<R: Runtime>(invoke: Invoke<R>) -> bool {
             | "desktop_vault_status"
             | "desktop_create_sample"
             | "desktop_unlock_sample"
+            | "desktop_create_backup"
             | "desktop_lock"
     ) && !vault_commands::is_command(command)
     {
@@ -193,6 +210,10 @@ fn dispatch<R: Runtime>(invoke: Invoke<R>) -> bool {
             owner.lock();
             invoke.resolver.resolve(());
         }
+        "desktop_create_backup" => {
+            let backup_busy = Arc::clone(&storage.backup_busy);
+            send_backup(invoke, backup_busy, owner, admission, document);
+        }
         "desktop_create_sample" => invoke.resolver.respond_async(async move {
             run_operation(move || owner.create(SAMPLE_PASSPHRASE))
                 .await
@@ -217,7 +238,11 @@ fn admit<R: Runtime>(
     };
     let args = body.as_object().ok_or("INVALID_REQUEST")?;
     let has_payload = vault_commands::is_command(message.command());
-    let has_ticket = has_payload || message.command() == "desktop_unlock_sample";
+    let has_ticket = has_payload
+        || matches!(
+            message.command(),
+            "desktop_unlock_sample" | "desktop_create_backup"
+        );
     let id = args
         .get("document")
         .and_then(|arg| arg.as_str())
@@ -300,24 +325,168 @@ fn send_vault_reply<R: Runtime>(
     });
 }
 
+struct BackupPermit(Arc<AtomicBool>);
+
+impl Drop for BackupPermit {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn send_backup<R: Runtime>(
+    invoke: Invoke<R>,
+    backup_busy: Arc<AtomicBool>,
+    owner: Arc<PrimaryVault>,
+    admission: UnlockAdmission,
+    document: Uuid,
+) {
+    if !owner.permits_backup(admission) {
+        invoke.resolver.reject("BACKUP_LOCK_REQUIRED");
+        return;
+    }
+    if backup_busy.swap(true, Ordering::AcqRel) {
+        invoke.resolver.reject("BUSY");
+        return;
+    }
+    let permit = BackupPermit(backup_busy);
+    let view = invoke.message.webview_ref().clone();
+    let target = view.clone();
+    let on_schedule_error = invoke.resolver.clone();
+    // Posting from a worker prevents Wry from running the modal dialog inline in the IPC callback.
+    tauri::async_runtime::spawn(async move {
+        if view
+            .run_on_main_thread(move || {
+                let Some(storage) = target.try_state::<Storage>() else {
+                    invoke.resolver.reject("DENIED");
+                    return;
+                };
+                let current = || {
+                    storage.watching.load(Ordering::Acquire)
+                        && storage
+                            .document
+                            .lock()
+                            .is_ok_and(|active| *active == Some(document))
+                        && owner.permits_backup(admission)
+                };
+                if !current() {
+                    invoke.resolver.reject("STALE");
+                    return;
+                }
+                // The dialog runs a modal message loop. No document or session guard is held here.
+                let choice = pick_backup_folder(&target, &storage);
+                if !current() {
+                    invoke.resolver.reject("STALE");
+                    return;
+                }
+                let folder = match choice {
+                    Ok(Some(folder)) => folder,
+                    Ok(None) => {
+                        invoke.resolver.resolve("cancelled");
+                        return;
+                    }
+                    Err(error) => {
+                        invoke.resolver.reject(error);
+                        return;
+                    }
+                };
+                let destination = match owner.prepare_backup_destination(admission, &folder) {
+                    Ok(destination) => destination,
+                    Err(error) => {
+                        let category = match error {
+                            SessionError::Vault(
+                                VaultError::InvalidPath | VaultError::Missing | VaultError::Storage,
+                            ) => "INVALID_DESTINATION",
+                            _ => operation_error(error),
+                        };
+                        invoke.resolver.reject(category);
+                        return;
+                    }
+                };
+                tauri::async_runtime::spawn(async move {
+                    let outcome = run_operation(move || {
+                        let filename = format!("Sample vault {}.pmbk", new_vault_id()?);
+                        owner.backup_sample(
+                            admission,
+                            SAMPLE_PASSPHRASE,
+                            &destination,
+                            filename.as_ref(),
+                        )?;
+                        Ok("created")
+                    })
+                    .await;
+                    let delivery = target.clone();
+                    let _ = target.run_on_main_thread(move || {
+                        let _permit = permit;
+                        let active = delivery.try_state::<Storage>().is_some_and(|storage| {
+                            storage.watching.load(Ordering::Acquire)
+                                && storage
+                                    .document
+                                    .lock()
+                                    .is_ok_and(|active| *active == Some(document))
+                        });
+                        if active {
+                            invoke.resolver.respond(outcome.map_err(InvokeError::from));
+                        } else {
+                            invoke.resolver.reject("DENIED");
+                        }
+                    });
+                });
+            })
+            .is_err()
+        {
+            on_schedule_error.reject("UNAVAILABLE");
+        }
+    });
+}
+
+fn pick_backup_folder<R: Runtime>(
+    view: &Webview<R>,
+    _storage: &Storage,
+) -> Result<Option<PathBuf>, &'static str> {
+    let parent = view.window().hwnd().map_err(|_| "UNAVAILABLE")?;
+    #[cfg(all(test, feature = "custom-protocol"))]
+    let selection = _storage
+        .backup_picker
+        .lock()
+        .map_err(|_| "UNAVAILABLE")?
+        .as_mut()
+        .map(|picker| picker());
+    #[cfg(all(test, feature = "custom-protocol"))]
+    if let Some(selection) = selection {
+        return match selection {
+            TestSelection::CancelNative(folder) => {
+                crate::windows_backup::cancel_fixture_dialog(parent, &folder)
+                    .map_err(|_| "UNAVAILABLE")
+            }
+            TestSelection::Pick(folder) => Ok(Some(folder)),
+        };
+    }
+    crate::windows_backup::choose_folder(parent).map_err(|_| "UNAVAILABLE")
+}
+
 async fn run_operation<T: Send + 'static>(
     operation: impl FnOnce() -> Result<T, SessionError> + Send + 'static,
 ) -> Result<T, &'static str> {
     tauri::async_runtime::spawn_blocking(operation)
         .await
         .map_err(|_| "UNAVAILABLE")?
-        .map_err(|err| match err {
-            SessionError::Busy | SessionError::Vault(VaultError::Busy) => "BUSY",
-            SessionError::RetryAfter(_) => "RETRY",
-            SessionError::Locked => "LOCKED",
-            SessionError::CommittedWhileLocking => "SAVED_THEN_LOCKED",
-            SessionError::AlreadyUnlocked => "ALREADY_UNLOCKED",
-            SessionError::Vault(VaultError::AlreadyExists) => "ALREADY_EXISTS",
-            SessionError::Vault(VaultError::Conflict) => "CONFLICT",
-            SessionError::Vault(VaultError::InvalidInput) => "INVALID_REQUEST",
-            SessionError::Vault(VaultError::Missing) => "MISSING_RECORD",
-            _ => "UNAVAILABLE",
-        })
+        .map_err(operation_error)
+}
+
+fn operation_error(err: SessionError) -> &'static str {
+    match err {
+        SessionError::Busy | SessionError::Vault(VaultError::Busy) => "BUSY",
+        SessionError::RetryAfter(_) => "RETRY",
+        SessionError::Locked => "LOCKED",
+        SessionError::CommittedWhileLocking => "SAVED_THEN_LOCKED",
+        SessionError::AlreadyUnlocked => "ALREADY_UNLOCKED",
+        SessionError::Vault(VaultError::AlreadyExists) => "ALREADY_EXISTS",
+        SessionError::Vault(VaultError::Conflict) => "CONFLICT",
+        SessionError::Vault(VaultError::InvalidInput) => "INVALID_REQUEST",
+        SessionError::Vault(VaultError::AdmissionRevoked) => "STALE",
+        SessionError::Vault(VaultError::Missing) => "MISSING_RECORD",
+        _ => "UNAVAILABLE",
+    }
 }
 
 #[cfg(test)]
@@ -381,6 +550,7 @@ mod tests {
             "desktop_get_record",
             "desktop_save_record",
             "desktop_generate_sample",
+            "desktop_create_backup",
         ] {
             assert!(
                 test::get_ipc_response(&other, request(command, bundled_url.clone(), empty()))
@@ -465,6 +635,11 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let directory = fixture.path().join("vaults");
         let profile = fixture.path().join("webview-profile");
+        let output = fixture.path().join("chosen");
+        std::fs::create_dir(&output).unwrap();
+        let unsafe_output = fixture.path().join("inherited");
+        std::fs::create_dir_all(unsafe_output.join("Password Manager Backups")).unwrap();
+        let chosen_output = output.clone();
         let received_ready = Arc::new(AtomicBool::new(false));
         let observed = Arc::clone(&received_ready);
         let phase = Arc::new(Mutex::new(String::from("startup")));
@@ -472,7 +647,28 @@ mod tests {
         let app = register(Builder::default().any_thread())
             .setup(move |app| {
                 let root = ProtectedVaultDirectory::open_or_create(&directory)?;
-                app.manage(Storage::new(Some(PrimaryVault::open(root)?)));
+                let storage = Storage::new(Some(PrimaryVault::open(root)?));
+                let owner = Arc::clone(storage.owner.as_ref().unwrap());
+                let mut selections = 0;
+                *storage.backup_picker.lock().unwrap() = Some(Box::new(move || {
+                    selections += 1;
+                    match selections {
+                        1 => TestSelection::CancelNative(chosen_output.clone()),
+                        2 => {
+                            use password_manager_vault_core::SystemEvent;
+                            owner.system_event(SystemEvent::SessionLocked);
+                            owner.system_event(SystemEvent::SessionUnlocked);
+                            TestSelection::Pick(chosen_output.clone())
+                        }
+                        3 => TestSelection::Pick(unsafe_output.clone()),
+                        4 => {
+                            assert!(!chosen_output.join("Password Manager Backups").exists());
+                            TestSelection::Pick(chosen_output.clone())
+                        }
+                        _ => panic!("unexpected picker invocation"),
+                    }
+                }));
+                app.manage(storage);
                 let window = crate::main_window(app)?
                     .visible(false)
                     .data_directory(profile)
@@ -537,6 +733,7 @@ mod tests {
                                 const generatorOptions = { length: 24, lowercase: true, uppercase: true,
                                     digits: true, symbols: true, exclude_ambiguous: true };
                                 const generate = 'desktop_generate_sample';
+                                await reject('desktop_create_backup', recordArgs, 'BACKUP_LOCK_REQUIRED');
                                 {
                                     const generated = await invoke(generate, { ...recordArgs, payload: generatorOptions });
                                     if (Object.keys(generated).join() !== 'password' || generated.password.length !== 24 ||
@@ -663,6 +860,21 @@ mod tests {
                                 } catch (error) {
                                     if (error !== 'STALE') throw error;
                                 }
+                                document.title = 'Vault fixture backup';
+                                const [, backupAdmission] = await invoke('desktop_vault_status', args);
+                                await reject('desktop_create_backup', { ...args, admission: backupAdmission, path: 'fixture' }, 'INVALID_REQUEST');
+                                const backupStatus = () => document.querySelector('.sample-backup-status')?.textContent;
+                                const backupError = () => document.querySelector('.sample-error')?.textContent;
+                                await click('Choose backup folder');
+                                await waitFor(() => backupStatus() === 'Backup cancelled.');
+                                await waitFor(() => document.activeElement === button('Choose backup folder'));
+                                await click('Choose backup folder');
+                                await waitFor(() => backupError()?.startsWith('Backup was interrupted.'));
+                                await click('Choose backup folder');
+                                await waitFor(() => backupError()?.startsWith('Choose a different local folder.'));
+                                await click('Choose backup folder');
+                                await waitFor(() => backupStatus()?.startsWith('Encrypted backup created'));
+                                if (heading() !== 'Sample vault locked') throw new Error();
                                 await click('Unlock sample vault');
                                 await waitFor(() => heading() === 'Sample vault unlocked');
                                 await waitFor(() => resultTitle('Fixture Archive'));
@@ -703,7 +915,7 @@ mod tests {
                             }
                             if unlocked { window.eval("window.fixtureSessionAvailable = true").unwrap(); }
                         }
-                        "Vault fixture create" | "Vault fixture records" | "Vault fixture generator" | "Vault fixture reload" => *last_phase.lock().unwrap() = title,
+                        "Vault fixture create" | "Vault fixture records" | "Vault fixture generator" | "Vault fixture backup" | "Vault fixture reload" => *last_phase.lock().unwrap() = title,
                         _ => (),
                     })
                     .build()?;
@@ -724,5 +936,28 @@ mod tests {
         timeout.join().unwrap();
         assert_eq!(exit, 0, "last phase: {}", phase.lock().unwrap());
         assert!(received_ready.load(Ordering::Acquire));
+        let target = output.join("Password Manager Backups");
+        let mut backups = std::fs::read_dir(target).unwrap();
+        let archive = backups.next().unwrap().unwrap().path();
+        assert!(backups.next().is_none());
+        let bytes = std::fs::read(&archive).unwrap();
+        assert!(bytes.starts_with(b"PMBK"));
+        for sentinel in [
+            b"Fixture Archive".as_slice(),
+            b"fixture-reader",
+            SAMPLE_PASSPHRASE,
+        ] {
+            assert!(!bytes.windows(sentinel.len()).any(|chunk| chunk == sentinel));
+        }
+        let restored =
+            ProtectedVaultDirectory::open_or_create(&fixture.path().join("verified-restore"))
+                .unwrap();
+        let staged = password_manager_vault_core::stage_restore(
+            restored.path(),
+            &archive,
+            SAMPLE_PASSPHRASE,
+        )
+        .unwrap();
+        assert_eq!(staged.summary().credentials, 1);
     }
 }
