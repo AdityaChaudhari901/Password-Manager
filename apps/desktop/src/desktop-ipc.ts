@@ -22,7 +22,8 @@ type Command =
   | 'desktop_vault_status'
   | 'desktop_list_records'
   | 'desktop_get_record'
-  | 'desktop_save_record';
+  | 'desktop_save_record'
+  | 'desktop_generate_sample';
 
 export async function invokeDesktop<T = unknown>(
   command: Command,

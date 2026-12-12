@@ -12,7 +12,7 @@ use tauri::{
     App, Builder, Manager, Runtime, Url, Webview, WebviewWindow,
 };
 
-use crate::records;
+use crate::vault_commands;
 
 const SAMPLE_PASSPHRASE: &[u8] = b"public desktop onboarding fixture only";
 
@@ -133,7 +133,7 @@ fn dispatch<R: Runtime>(invoke: Invoke<R>) -> bool {
             | "desktop_create_sample"
             | "desktop_unlock_sample"
             | "desktop_lock"
-    ) && !records::is_command(command)
+    ) && !vault_commands::is_command(command)
     {
         return false;
     }
@@ -169,13 +169,13 @@ fn dispatch<R: Runtime>(invoke: Invoke<R>) -> bool {
             return true;
         }
     };
-    if records::is_command(command) {
-        if owner.publish_record_if_current(admission, || ()).is_none() {
+    if vault_commands::is_command(command) {
+        if owner.with_active_admission(admission, || ()).is_none() {
             invoke.resolver.reject("LOCKED");
             return true;
         }
-        match records::Request::parse(command, invoke.message.payload()) {
-            Ok(request) => send_record(invoke, owner, admission, document, request),
+        match vault_commands::Request::parse(command, invoke.message.payload()) {
+            Ok(request) => send_vault_reply(invoke, owner, admission, document, request),
             Err(error) => invoke.resolver.reject(error),
         }
         return true;
@@ -216,15 +216,15 @@ fn admit<R: Runtime>(
         return Err("INVALID_REQUEST");
     };
     let args = body.as_object().ok_or("INVALID_REQUEST")?;
-    let is_record = records::is_command(message.command());
-    let has_ticket = is_record || message.command() == "desktop_unlock_sample";
+    let has_payload = vault_commands::is_command(message.command());
+    let has_ticket = has_payload || message.command() == "desktop_unlock_sample";
     let id = args
         .get("document")
         .and_then(|arg| arg.as_str())
         .filter(|id| id.len() == 36)
         .and_then(|id| Uuid::try_parse(id).ok())
         .ok_or("INVALID_REQUEST")?;
-    if args.len() != 1 + usize::from(has_ticket) + usize::from(is_record) {
+    if args.len() != 1 + usize::from(has_ticket) + usize::from(has_payload) {
         return Err("INVALID_REQUEST");
     }
     let requested = if has_ticket {
@@ -252,12 +252,12 @@ fn admit<R: Runtime>(
     Ok((owner, admission, id))
 }
 
-fn send_record<R: Runtime>(
+fn send_vault_reply<R: Runtime>(
     invoke: Invoke<R>,
     owner: Arc<PrimaryVault>,
     admission: UnlockAdmission,
     document: Uuid,
-    request: records::Request,
+    request: vault_commands::Request,
 ) {
     let view = invoke.message.webview_ref().clone();
     tauri::async_runtime::spawn(async move {
@@ -281,10 +281,10 @@ fn send_record<R: Runtime>(
             }
             let saved = matches!(
                 outcome,
-                Ok(records::Reply::Saved) | Err("SAVED_THEN_LOCKED")
+                Ok(vault_commands::Reply::Saved) | Err("SAVED_THEN_LOCKED")
             );
             if owner
-                .publish_record_if_current(admission, || {
+                .with_active_admission(admission, || {
                     invoke
                         .resolver
                         .clone()
@@ -380,6 +380,7 @@ mod tests {
             "desktop_list_records",
             "desktop_get_record",
             "desktop_save_record",
+            "desktop_generate_sample",
         ] {
             assert!(
                 test::get_ipc_response(&other, request(command, bundled_url.clone(), empty()))
@@ -478,8 +479,8 @@ mod tests {
                     .initialization_script(r#"
                         document.addEventListener('DOMContentLoaded', async () => {
                             const delay = () => new Promise(resolve => setTimeout(resolve, 50));
-                            const waitFor = async condition => {
-                                const deadline = Date.now() + 20000;
+                            const waitFor = async (condition, timeout = 20000) => {
+                                const deadline = Date.now() + timeout;
                                 while (!condition()) {
                                     if (Date.now() > deadline) throw new Error('fixture timeout');
                                     await delay();
@@ -533,6 +534,18 @@ mod tests {
                                         if (error !== expected) throw error;
                                     }
                                 };
+                                const generatorOptions = { length: 24, lowercase: true, uppercase: true,
+                                    digits: true, symbols: true, exclude_ambiguous: true };
+                                const generate = 'desktop_generate_sample';
+                                {
+                                    const generated = await invoke(generate, { ...recordArgs, payload: generatorOptions });
+                                    if (Object.keys(generated).join() !== 'password' || generated.password.length !== 24 ||
+                                        !/[a-z]/.test(generated.password) || !/[A-Z]/.test(generated.password) ||
+                                        !/[0-9]/.test(generated.password) || !/[^a-zA-Z0-9]/.test(generated.password) ||
+                                        /[Il1O0o]/.test(generated.password)) throw new Error();
+                                }
+                                await reject(generate, { ...recordArgs, payload: { ...generatorOptions, length: 129 } }, 'INVALID_REQUEST');
+                                await reject(generate, { ...recordArgs, document: '00000000-0000-0000-0000-000000000000', payload: generatorOptions }, 'DENIED');
                                 await click('Add sample login');
                                 await waitFor(() => field('title'));
                                 field('title').value = 'Fixture Mail';
@@ -572,12 +585,49 @@ mod tests {
                                 await waitFor(() => field('title'));
                                 if (!field('favorite').checked) throw new Error();
                                 field('title').value = 'Unsaved fixture';
+                                document.title = 'Vault fixture generator';
+                                const panel = () => document.querySelector('.sample-generator');
+                                const shown = () => document.querySelector('#sample-generated-password');
+                                await click('Sample password generator');
+                                await waitFor(() => field('length'));
+                                for (const name of ['lowercase', 'uppercase', 'digits', 'symbols']) field(name).click();
+                                await click('Generate sample password');
+                                await waitFor(() => panel().querySelector('[role=alert]')?.textContent === 'Select at least one character group.');
+                                field('uppercase').click();
+                                field('length').value = '128';
+                                await click('Generate sample password');
+                                await waitFor(() => button('Reveal sample password'));
+                                if (!shown().hidden || shown().textContent) throw new Error();
+                                await click('Reveal sample password');
+                                await waitFor(() => !shown().hidden);
+                                if (!/^[A-HJ-NP-Z]{128}$/.test(shown().textContent) || document.documentElement.scrollWidth > innerWidth) throw new Error();
+                                await click('Hide sample password');
+                                if (shown().textContent) throw new Error();
+                                await click('Reveal sample password');
+                                await waitFor(() => !shown().hidden);
+                                const detached = shown();
+                                const toggle = button('Sample password generator');
+                                toggle.click();
+                                toggle.click();
+                                await waitFor(() => shown() && shown() !== detached);
+                                if (detached.textContent || shown().textContent || button('Reveal sample password')) throw new Error();
+                                await click('Generate sample password');
+                                await click('Reveal sample password');
+                                await waitFor(() => !shown().hidden);
+                                await waitFor(() => panel().querySelector('[role=status]')?.textContent === 'Sample password expired.', 35000);
+                                if (shown().textContent || button('Reveal sample password')) throw new Error();
+                                await click('Generate sample password');
+                                await click('Reveal sample password');
+                                await waitFor(() => !shown().hidden);
+                                const revoked = shown();
                                 document.title = 'Vault fixture suspend';
                                 await waitFor(() => heading() === 'Sample vault locked');
-                                if (field('title') || resultTitle('Fixture Archive')) throw new Error();
+                                if (field('title') || resultTitle('Fixture Archive') || panel() || revoked.textContent) throw new Error();
                                 const [, blockedAdmission] = await invoke('desktop_vault_status', args);
                                 await reject('desktop_list_records', { ...recordArgs, payload: { query: '', offset: 0 } }, 'STALE');
                                 await reject('desktop_list_records', { ...args, admission: blockedAdmission, payload: { query: '', offset: 0 } }, 'LOCKED');
+                                await reject(generate, { ...recordArgs, payload: generatorOptions }, 'STALE');
+                                await reject(generate, { ...args, admission: blockedAdmission, payload: generatorOptions }, 'LOCKED');
                                 try {
                                     await invoke('desktop_unlock_sample', { ...args, admission: blockedAdmission });
                                     throw new Error();
@@ -653,7 +703,7 @@ mod tests {
                             }
                             if unlocked { window.eval("window.fixtureSessionAvailable = true").unwrap(); }
                         }
-                        "Vault fixture create" | "Vault fixture records" | "Vault fixture reload" => *last_phase.lock().unwrap() = title,
+                        "Vault fixture create" | "Vault fixture records" | "Vault fixture generator" | "Vault fixture reload" => *last_phase.lock().unwrap() = title,
                         _ => (),
                     })
                     .build()?;
@@ -665,7 +715,7 @@ mod tests {
         let handle = app.handle().clone();
         let (finished, wait) = mpsc::channel();
         let timeout = thread::spawn(move || {
-            if wait.recv_timeout(Duration::from_secs(70)).is_err() {
+            if wait.recv_timeout(Duration::from_secs(100)).is_err() {
                 handle.exit(2);
             }
         });

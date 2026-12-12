@@ -64,14 +64,8 @@ fn active_generation_can_search_and_edit_metadata_and_lock_revokes_it() {
         owner.records(locked_admission, "", 25, 0),
         Err(SessionError::Locked)
     ));
-    assert_eq!(
-        owner.publish_record_if_current(locked_admission, || true),
-        None
-    );
-    assert_eq!(
-        owner.publish_record_if_current(admission, || true),
-        Some(true)
-    );
+    assert_eq!(owner.with_active_admission(locked_admission, || true), None);
+    assert_eq!(owner.with_active_admission(admission, || true), Some(true));
     let fields = CredentialFields {
         title: "Sample mail",
         username: "fixture",
@@ -100,7 +94,7 @@ fn active_generation_can_search_and_edit_metadata_and_lock_revokes_it() {
         "Sample archive"
     );
     owner.lock();
-    assert_eq!(owner.publish_record_if_current(admission, || true), None);
+    assert_eq!(owner.with_active_admission(admission, || true), None);
     assert!(matches!(
         owner.record(admission, id),
         Err(SessionError::Locked)

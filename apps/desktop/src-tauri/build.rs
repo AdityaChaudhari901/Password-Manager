@@ -9,6 +9,7 @@ fn main() {
             "desktop_list_records",
             "desktop_get_record",
             "desktop_save_record",
+            "desktop_generate_sample",
         ]),
     ))
     .expect("desktop command manifest could not be built");

@@ -480,3 +480,23 @@ The test-first owner check exited 101 before the new record API existed. The foc
 The Impeccable context loader could not run because its engine was missing from the local cache. The editor follows `PRODUCT.md` and `DESIGN.md`, with keyboard focus verified in WebView2. Physical Windows lock and suspend delivery, a separate visual pass across themes and zoom levels, and independent security review remain open. Use synthetic records only.
 
 **Next task — Continue M3.1.** Connect the existing Rust password generator to the trusted desktop UI using synthetic fixtures. Backup, restore and settings follow within M3.1.
+
+## M3.1 — Synthetic desktop password generator
+
+**Status** — Verified in the bundled Windows app, 2026-12-12. This closes the generator slice of M3.1.
+
+The unlocked bundled Windows app can generate a sample password with 12–128 characters, selectable lowercase, uppercase, numbers and symbols, and an option to exclude similar characters. It calls the existing Rust generator and masks the sample by default. Reveal rechecks the current session. The sample clears at 30 seconds, when the panel closes, or when the renderer observes lock. Generation does not extend the idle deadline, save a login, or use the clipboard. [Generator decision](DECISIONS.md#m31--synthetic-desktop-password-generator)
+
+The test-first parser check exited 101 because a valid request was rejected before the command existed. Once implemented, the focused test passed. A read-only review identified a reveal between native lock and the UI status poll and a rapid close/reopen that could retain a sample. Reveal now checks the original admission again, and reopening mounts a fresh form. The native test also revokes an already-generated reply before publication.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test -p desktop --features custom-protocol --offline --locked -- --include-ignored` | Exit 0 with eight passed. WebView2 exercised all four character groups and exclusions, invalid requests, default masking, explicit reveal and hide, a 128-character result without horizontal overflow, rapid close and reopen, the full 30-second expiry, and clearing a visible result on injected suspend. It rejected a foreign document and locked or stale admissions. |
+| `cargo test --workspace --offline --locked` | Exit 0 with 77 passed and one child writer fixture listed as ignored. The native tests covered revocation between generation and reply submission, rejection of an admission issued while locked, and exact idle expiry after a successful admission check. |
+| `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` | Both exited 0. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test`, `node tests/e2e/desktop-preview.mjs` | All exited 0 on the final run. JavaScript passed 26 tests. The initial lint run flagged import ordering, which was fixed. Disposable Edge verified preview isolation. |
+| `pnpm build` and a production web asset scan | Build exited 0 and produced Chrome MV3 assets and the Windows executable. The scan found none of the eight preview and Rust-only fixture markers. Vendored OpenSSL emitted its existing `LNK4099` debug-symbol warnings. |
+
+Impeccable’s local context engine was unavailable. The UI used `PRODUCT.md`, `DESIGN.md` and the skill’s hardening references directly. The renderer uses the existing 750 ms status polling to clear an already visible sample on native lock. Physical Windows lifecycle delivery, a visual pass across themes and zoom levels, and independent security review remain open.
+
+**Next task — Continue M3.1.** Connect encrypted backup creation to the trusted desktop controls using synthetic vaults and native file selection. Restore and settings follow within M3.1.

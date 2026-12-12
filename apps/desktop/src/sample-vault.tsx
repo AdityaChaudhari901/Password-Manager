@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invokeDesktop, type VaultAction } from './desktop-ipc';
+import { SampleGenerator } from './sample-generator';
 import { SampleRecords } from './sample-records';
 import './preview.css';
 
@@ -167,12 +168,17 @@ export function SampleVault() {
           </button>
         )}
         {view === 'unlocked' && recordTicket && !working && (
-          <SampleRecords
-            key={recordTicket}
-            admission={recordTicket}
-            onRevoked={recordsRevoked}
-            onSavedAfterLock={recordSavedAfterLock}
-          />
+          <div key={recordTicket}>
+            <SampleRecords
+              admission={recordTicket}
+              onRevoked={recordsRevoked}
+              onSavedAfterLock={recordSavedAfterLock}
+            />
+            <SampleGenerator
+              admission={recordTicket}
+              onRevoked={recordsRevoked}
+            />
+          </div>
         )}
       </section>
       {error && (

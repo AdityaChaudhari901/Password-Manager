@@ -196,9 +196,9 @@ impl PrimaryVault {
         )
     }
 
-    /// Keep revocation synchronized with submission of a metadata reply to the active document.
-    /// The callback must return promptly and must not call back into the vault owner.
-    pub fn publish_record_if_current<T>(
+    /// Check admission and run a short callback synchronized with session revocation.
+    /// The callback must not call back into the vault owner.
+    pub fn with_active_admission<T>(
         &self,
         admission: UnlockAdmission,
         publish: impl FnOnce() -> T,

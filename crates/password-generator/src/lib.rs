@@ -4,7 +4,7 @@
 use zeroize::Zeroizing;
 
 pub const DEFAULT_LENGTH: usize = 20;
-const VALID_LENGTH: std::ops::RangeInclusive<usize> = 12..=128;
+pub const VALID_LENGTH: std::ops::RangeInclusive<usize> = 12..=128;
 const AMBIGUOUS: &[u8] = b"Il1O0o";
 const MAX_CANDIDATES: usize = 256;
 const MAX_DRAWS_PER_CHARACTER: usize = 32;

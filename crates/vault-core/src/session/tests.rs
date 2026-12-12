@@ -96,6 +96,10 @@ fn idle_timer_closes_an_unused_vault_at_the_exact_deadline() {
     let admission = session.generation();
     advance(&session, &time, 299);
     assert_eq!(session.status(), SessionStatus::Unlocked);
+    assert_eq!(
+        session.while_unlocked(|current| current == admission, || ()),
+        Some(())
+    );
     advance(&session, &time, 1);
 
     // Poll the repository's ownership directly so no session status call can trigger expiry.
@@ -111,6 +115,10 @@ fn idle_timer_closes_an_unused_vault_at_the_exact_deadline() {
         }
     }
     assert_eq!(session.status(), SessionStatus::Locked);
+    assert_eq!(
+        session.while_unlocked(|current| current == admission, || ()),
+        None
+    );
     assert_eq!(
         session.unlock_with(
             |current| current == admission,

@@ -1,8 +1,11 @@
+use password_manager_password_generator::{
+    generate, CharacterGroup, GenerateError, GeneratedPassword, Options, VALID_LENGTH,
+};
 use password_manager_vault_core::{
     CredentialFields, CredentialMetadata, PrimaryVault, SessionError, UnlockAdmission, Uuid,
     VaultError,
 };
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use tauri::{ipc::InvokeBody, Url};
 
 const PAGE_SIZE: u32 = 25;
@@ -10,9 +13,17 @@ const MAX_OFFSET: u32 = 100_000;
 const SAMPLE_PASSWORD: &[u8] = b"public synthetic desktop record fixture";
 
 pub enum Request {
-    List { query: String, offset: u32 },
+    List {
+        query: String,
+        offset: u32,
+    },
     Get(Uuid),
     Save(Draft),
+    Generate {
+        length: usize,
+        groups: Vec<CharacterGroup>,
+        exclude_ambiguous: bool,
+    },
 }
 
 pub struct Draft {
@@ -35,6 +46,17 @@ pub enum Reply {
         origins: Vec<String>,
     },
     Saved,
+    Generated {
+        #[serde(serialize_with = "serialize_password")]
+        password: GeneratedPassword,
+    },
+}
+
+fn serialize_password<S: Serializer>(
+    password: &GeneratedPassword,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(password.as_str())
 }
 
 #[derive(Serialize)]
@@ -61,7 +83,10 @@ impl From<CredentialMetadata> for Summary {
 pub fn is_command(command: &str) -> bool {
     matches!(
         command,
-        "desktop_list_records" | "desktop_get_record" | "desktop_save_record"
+        "desktop_list_records"
+            | "desktop_get_record"
+            | "desktop_save_record"
+            | "desktop_generate_sample"
     )
 }
 
@@ -102,6 +127,39 @@ impl Request {
                 })
             }
             "desktop_get_record" if payload.len() == 1 => Ok(Self::Get(id()?)),
+            "desktop_generate_sample" if payload.len() == 6 => {
+                let length = payload
+                    .get("length")
+                    .and_then(|value| value.as_u64())
+                    .and_then(|value| usize::try_from(value).ok())
+                    .filter(|value| VALID_LENGTH.contains(value))
+                    .ok_or("INVALID_REQUEST")?;
+                let option = |key| {
+                    payload
+                        .get(key)
+                        .and_then(|value| value.as_bool())
+                        .ok_or("INVALID_REQUEST")
+                };
+                let mut groups = Vec::with_capacity(4);
+                for (key, group) in [
+                    ("lowercase", CharacterGroup::Lowercase),
+                    ("uppercase", CharacterGroup::Uppercase),
+                    ("digits", CharacterGroup::Digits),
+                    ("symbols", CharacterGroup::Symbols),
+                ] {
+                    if option(key)? {
+                        groups.push(group);
+                    }
+                }
+                if groups.is_empty() {
+                    return Err("INVALID_REQUEST");
+                }
+                Ok(Self::Generate {
+                    length,
+                    groups,
+                    exclude_ambiguous: option("exclude_ambiguous")?,
+                })
+            }
             "desktop_save_record" if matches!(payload.len(), 4 | 6) => {
                 let existing = if payload.len() == 6 {
                     let revision = text("revision", 19)?
@@ -152,6 +210,27 @@ impl Request {
         admission: UnlockAdmission,
     ) -> Result<Reply, SessionError> {
         match self {
+            Self::Generate {
+                length,
+                groups,
+                exclude_ambiguous,
+            } => {
+                owner
+                    .with_active_admission(admission, || ())
+                    .ok_or(SessionError::Locked)?;
+                let password = generate(Options {
+                    length,
+                    groups: &groups,
+                    exclude_ambiguous,
+                })
+                .map_err(|error| match error {
+                    GenerateError::InvalidOptions => VaultError::InvalidInput,
+                    GenerateError::EntropyUnavailable | GenerateError::AttemptLimit => {
+                        VaultError::Crypto
+                    }
+                })?;
+                Ok(Reply::Generated { password })
+            }
             Self::List { query, offset } => {
                 let mut matches = owner.records(admission, &query, PAGE_SIZE + 1, offset)?;
                 let has_more = matches.len() > PAGE_SIZE as usize && offset < MAX_OFFSET;
@@ -209,6 +288,55 @@ fn sample_origin(input: &str) -> Result<String, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generator_command_accepts_only_bounded_options() {
+        let parse = |body: &str| {
+            Request::parse(
+                "desktop_generate_sample",
+                &InvokeBody::Json(body.parse().unwrap()),
+            )
+        };
+        assert!(parse(r#"{"payload":{"length":24,"lowercase":true,"uppercase":true,"digits":true,"symbols":false,"exclude_ambiguous":true}}"#).is_ok());
+        for body in [
+            r#"{"payload":{"length":11,"lowercase":true,"uppercase":true,"digits":true,"symbols":false,"exclude_ambiguous":true}}"#,
+            r#"{"payload":{"length":129,"lowercase":true,"uppercase":true,"digits":true,"symbols":false,"exclude_ambiguous":true}}"#,
+            r#"{"payload":{"length":20,"lowercase":false,"uppercase":false,"digits":false,"symbols":false,"exclude_ambiguous":true}}"#,
+            r#"{"payload":{"length":20,"lowercase":true,"uppercase":false,"digits":false,"symbols":false,"extra":true}}"#,
+            r#"{"payload":{"length":20,"lowercase":"true","uppercase":false,"digits":false,"symbols":false,"exclude_ambiguous":true}}"#,
+        ] {
+            assert!(matches!(parse(body), Err("INVALID_REQUEST")));
+        }
+    }
+
+    #[test]
+    fn generated_reply_is_discarded_if_admission_is_revoked() {
+        use password_manager_vault_core::ProtectedVaultDirectory;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root =
+            ProtectedVaultDirectory::open_or_create(&directory.path().join("fixture")).unwrap();
+        let owner = PrimaryVault::open(root).unwrap();
+        let fixture = b"public generator vault fixture";
+        owner.create(fixture).unwrap();
+        let locked = owner.admission();
+        owner.unlock(fixture, locked).unwrap();
+        let request = || Request::Generate {
+            length: 20,
+            groups: vec![CharacterGroup::Lowercase],
+            exclude_ambiguous: false,
+        };
+        assert!(matches!(
+            request().run(&owner, locked),
+            Err(SessionError::Locked)
+        ));
+        let admission = owner.admission();
+        let reply = request().run(&owner, admission).unwrap();
+        owner.lock();
+        let published = owner
+            .with_active_admission(admission, move || matches!(reply, Reply::Generated { .. }));
+        assert_eq!(published, None);
+    }
 
     #[test]
     fn fixture_origins_allow_only_canonical_testing_origins() {

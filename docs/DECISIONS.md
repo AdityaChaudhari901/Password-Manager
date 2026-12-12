@@ -68,6 +68,10 @@ Use the approved bundled document and session checks for a paged metadata list, 
 
 Use the existing locked Serde 1.0.229 package directly in the desktop crate to serialize typed metadata replies. This adds one direct dependency declaration with the derive feature and retains the versions already resolved for Tauri. Serde is available under MIT or Apache-2.0. [Serde source and license](https://docs.rs/crate/serde/1.0.229/source/Cargo.toml)
 
+## M3.1 — Synthetic desktop password generator
+
+Link the existing workspace password generator into the bundled Windows app. Use the same document and unlocked-session admission for the generation request and its response. Accept only bounded length and character options. Generation has no vault activity and does not refresh idle lock. The standalone sample tool masks the new value until explicit reveal and clears it after 30 seconds, when the panel closes or when the session is revoked. Its value stays out of persisted settings, the vault record editor, and clipboard commands. [Desktop trust contract](DESKTOP_TRUST_REVIEW.md) · [Lifecycle contract](VAULT_LIFECYCLE_REVIEW.md)
+
 ## M0.4 — Windows SQLCipher build trial
 
 Use rusqlite 0.43.0 with `bundled-sqlcipher-vendored-openssl` in a test-only workspace member. This lets Cargo pin the SQLCipher sources and OpenSSL together and avoids a separately provisioned SQLCipher or OpenSSL installation. The Windows build uses the MSVC toolset and Perl. The desktop and extension do not depend on the test crate. [rusqlite build options](https://docs.rs/crate/rusqlite/0.43.0/source/README.md)
