@@ -381,7 +381,7 @@ fn send_archive<R: Runtime>(
     document: Uuid,
     kind: ArchivePicker,
 ) {
-    if !owner.permits_backup(admission) {
+    if !archive_admitted(&owner, kind, admission) {
         invoke.resolver.reject(match kind {
             ArchivePicker::BackupFolder => "BACKUP_LOCK_REQUIRED",
             ArchivePicker::RestoreFile => "RESTORE_LOCK_REQUIRED",
@@ -416,7 +416,7 @@ fn send_archive<R: Runtime>(
                             .document
                             .lock()
                             .is_ok_and(|active| *active == Some(document))
-                        && owner.permits_backup(admission)
+                        && archive_admitted(&owner, kind, admission)
                 };
                 if !current() {
                     invoke.resolver.reject("STALE");
@@ -507,6 +507,13 @@ fn send_archive<R: Runtime>(
             on_schedule_error.reject("UNAVAILABLE");
         }
     });
+}
+
+fn archive_admitted(owner: &PrimaryVault, kind: ArchivePicker, admission: UnlockAdmission) -> bool {
+    match kind {
+        ArchivePicker::BackupFolder => owner.permits_backup(admission),
+        ArchivePicker::RestoreFile => owner.permits_restore(admission),
+    }
 }
 
 fn pick_archive<R: Runtime>(
@@ -784,7 +791,7 @@ mod tests {
     #[cfg(feature = "custom-protocol")]
     #[test]
     #[ignore = "requires Windows WebView2 and a desktop session"]
-    fn bundled_webview_creates_unlocks_and_revokes_the_sample_vault() {
+    fn bundled_webview_restores_unlocks_and_revokes_the_sample_vault() {
         use std::{
             sync::{
                 atomic::{AtomicBool, Ordering},
@@ -804,6 +811,19 @@ mod tests {
         let chosen_output = output.clone();
         let invalid_archive = fixture.path().join("invalid.pmbk");
         std::fs::write(&invalid_archive, b"invalid synthetic archive fixture").unwrap();
+        let source = fixture.path().join("first-run-source");
+        std::fs::create_dir(&source).unwrap();
+        let first_run_id = new_vault_id().unwrap();
+        password_manager_vault_core::Vault::create(&source, first_run_id, SAMPLE_PASSPHRASE)
+            .unwrap();
+        let first_run_archive = fixture.path().join("first-run.pmbk");
+        password_manager_vault_core::create_backup(
+            &source,
+            first_run_id,
+            SAMPLE_PASSPHRASE,
+            &first_run_archive,
+        )
+        .unwrap();
         let received_ready = Arc::new(AtomicBool::new(false));
         let observed = Arc::clone(&received_ready);
         let phase = Arc::new(Mutex::new(String::from("startup")));
@@ -817,6 +837,9 @@ mod tests {
                 let mut restore_selections = 0;
                 *storage.backup_picker.lock().unwrap() = Some(Box::new(move |kind| {
                     if matches!(kind, ArchivePicker::RestoreFile) {
+                        if owner.status() == PrimaryVaultStatus::Missing {
+                            return TestSelection::Pick(first_run_archive.clone());
+                        }
                         restore_selections += 1;
                         return match restore_selections {
                             1 | 5 => TestSelection::CancelNative(chosen_output.clone()),
@@ -883,10 +906,25 @@ mod tests {
                                     return;
                                 }
                                 if (initial !== 'new' || document.querySelector('input')) throw new Error();
-                                document.title = 'Vault fixture create';
+                                document.title = 'Vault fixture step first-run preview';
                                 await waitFor(() => button('Create sample vault'));
                                 if (document.querySelector('input') || document.documentElement.scrollWidth > innerWidth) throw new Error();
-                                await click('Create sample vault');
+                                const firstRunStatus = () => document.querySelector('.sample-restore [role=status]')?.textContent;
+                                const firstRunSummary = () => document.querySelector('.sample-restore-review');
+                                await click('Choose backup file');
+                                await waitFor(() => firstRunSummary()?.querySelectorAll('dd')[2]?.textContent === '0');
+                                await waitFor(() => document.activeElement === firstRunSummary()?.querySelector('h3'));
+                                if (button('Create sample vault') || document.querySelector('input') ||
+                                    firstRunSummary().textContent.includes('previous encrypted vault')) throw new Error();
+                                await click('Cancel restore');
+                                await waitFor(() => firstRunStatus() === 'Restore cancelled.' && button('Create sample vault'));
+                                await waitFor(() => document.activeElement === button('Choose backup file'));
+                                if ((await invoke('desktop_vault_status', args))[0] !== 'new') throw new Error();
+                                document.title = 'Vault fixture step first-run confirm';
+                                await click('Choose backup file');
+                                await waitFor(() => firstRunSummary());
+                                await click('Restore sample vault');
+                                await waitFor(() => heading() === 'Sample vault locked' && firstRunStatus()?.startsWith('Sample vault restored.'));
                                 await click('Unlock sample vault');
                                 await waitFor(() => heading() === 'Sample vault unlocked');
                                 document.title = 'Vault fixture records';

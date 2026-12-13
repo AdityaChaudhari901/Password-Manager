@@ -8,6 +8,141 @@ use crate::{
 const SAMPLE: &[u8] = b"public synthetic onboarding fixture";
 
 #[test]
+fn first_run_restore_publishes_authenticated_vault_only_after_confirmation() {
+    use crate::{RestoreArchive, Vault};
+
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    fs::create_dir(&source).unwrap();
+    let id = crate::new_vault_id().unwrap();
+    Vault::create(&source, id, SAMPLE).unwrap();
+    let mut vault = Vault::open(&source, id, SAMPLE).unwrap();
+    let record = vault
+        .create_credential(crate::CredentialInput {
+            title: "First-run fixture",
+            username: "sample",
+            password: b"sample-only",
+            notes: &[],
+            favorite: false,
+            origins: &[],
+        })
+        .unwrap();
+    drop(vault);
+    let file = temp.path().join("onboarding.pmbk");
+    crate::create_backup(&source, id, SAMPLE, &file).unwrap();
+    let nil_root = temp.path().join("nil-source");
+    fs::create_dir(&nil_root).unwrap();
+    Vault::create(&nil_root, crate::Uuid::nil(), SAMPLE).unwrap();
+    let nil_file = nil_root.join("nil.pmbk");
+    crate::create_backup(&nil_root, crate::Uuid::nil(), SAMPLE, &nil_file).unwrap();
+    let root = temp.path().join("target");
+    let open =
+        || PrimaryVault::open(ProtectedVaultDirectory::open_or_create(&root).unwrap()).unwrap();
+    let owner = open();
+    let admission = owner.admission();
+    assert!(matches!(
+        owner.preview_restore(admission, RestoreArchive::open(&nil_file).unwrap(), SAMPLE),
+        Err(SessionError::Vault(VaultError::InvalidPair))
+    ));
+    assert!(!root.join("primary").exists());
+    let preview = || {
+        owner
+            .preview_restore(
+                owner.admission(),
+                RestoreArchive::open(&file).unwrap(),
+                SAMPLE,
+            )
+            .unwrap()
+    };
+
+    let cancelled = preview();
+    assert_eq!(cancelled.summary.vault_id, id);
+    assert_eq!(cancelled.summary.credentials, 1);
+    assert_eq!(owner.status(), PrimaryVaultStatus::Missing);
+    assert!(!root.join("primary").exists());
+    owner.cancel_restore(admission, cancelled.token).unwrap();
+    assert!(matches!(
+        owner.confirm_restore(admission, cancelled.token),
+        Err(SessionError::Vault(VaultError::RestoreExpired))
+    ));
+    let revoked = preview();
+    owner.system_event(SystemEvent::Suspend);
+    owner.system_event(SystemEvent::Resume);
+    assert!(matches!(
+        owner.confirm_restore(owner.admission(), revoked.token),
+        Err(SessionError::Vault(VaultError::RestoreExpired))
+    ));
+    assert!(!root.join("primary").exists());
+
+    let accepted = preview();
+    owner
+        .confirm_restore(owner.admission(), accepted.token)
+        .unwrap();
+    assert_eq!(owner.status(), PrimaryVaultStatus::Locked);
+    assert!(matches!(
+        owner.confirm_restore(owner.admission(), accepted.token),
+        Err(SessionError::Vault(VaultError::RestoreExpired))
+    ));
+    drop(owner);
+    let owner = open();
+    assert_eq!(owner.status(), PrimaryVaultStatus::Locked);
+    owner.unlock(SAMPLE, owner.admission()).unwrap();
+    assert_eq!(
+        owner
+            .record(owner.admission(), record)
+            .unwrap()
+            .unwrap()
+            .metadata
+            .title,
+        "First-run fixture"
+    );
+    drop(owner);
+
+    let competing_root = temp.path().join("competing");
+    let competing =
+        PrimaryVault::open(ProtectedVaultDirectory::open_or_create(&competing_root).unwrap())
+            .unwrap();
+    let accepted = competing
+        .preview_restore(
+            competing.admission(),
+            RestoreArchive::open(&file).unwrap(),
+            SAMPLE,
+        )
+        .unwrap();
+    competing.create(SAMPLE).unwrap();
+    let marker = competing_root.join("primary").join("vault-id");
+    let created_id = fs::read(&marker).unwrap();
+    assert!(created_id.as_slice() != id.as_bytes());
+    assert!(matches!(
+        competing.confirm_restore(competing.admission(), accepted.token),
+        Err(SessionError::Vault(VaultError::RestoreExpired))
+    ));
+    assert_eq!(fs::read(marker).unwrap(), created_id);
+    drop(competing);
+
+    let collision_root = temp.path().join("collision");
+    let collision =
+        PrimaryVault::open(ProtectedVaultDirectory::open_or_create(&collision_root).unwrap())
+            .unwrap();
+    let accepted = collision
+        .preview_restore(
+            collision.admission(),
+            RestoreArchive::open(&file).unwrap(),
+            SAMPLE,
+        )
+        .unwrap();
+    let occupied = collision_root.join("primary");
+    fs::create_dir(&occupied).unwrap();
+    let sentinel = occupied.join("fixture-marker");
+    fs::write(&sentinel, b"keep this fixture").unwrap();
+    assert!(matches!(
+        collision.confirm_restore(collision.admission(), accepted.token),
+        Err(SessionError::Vault(VaultError::AlreadyExists))
+    ));
+    assert_eq!(fs::read(sentinel).unwrap(), b"keep this fixture");
+}
+
+#[test]
 fn restore_preview_is_revocable_and_commits_only_the_confirmed_stage() {
     use crate::CredentialFields;
     let temp = tempfile::tempdir().unwrap();

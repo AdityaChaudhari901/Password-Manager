@@ -5,6 +5,7 @@
 mod backup;
 mod connection;
 mod credentials;
+mod first_run;
 mod primary;
 #[cfg(test)]
 mod primary_tests;

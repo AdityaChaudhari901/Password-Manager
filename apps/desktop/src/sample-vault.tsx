@@ -74,6 +74,7 @@ export function SampleVault() {
   const restorePicker = useRef<HTMLButtonElement>(null);
   const restoreReview = useRef<HTMLHeadingElement>(null);
   const restoreActionFocus = useRef(false);
+  const reviewWasVisible = useRef(false);
   const busy = useRef(false);
   const request = useRef(0);
   const admission = useRef<string | undefined>(undefined);
@@ -94,7 +95,8 @@ export function SampleVault() {
         ) {
           admission.current = result[1];
           setRestore((current) =>
-            result[0] === 'locked' && current?.admission === result[1]
+            (result[0] === 'locked' || result[0] === 'new') &&
+            current?.admission === result[1]
               ? current
               : undefined,
           );
@@ -140,11 +142,17 @@ export function SampleVault() {
   }, [working]);
 
   useEffect(() => {
-    if (!working && restoreActionFocus.current) {
-      restoreActionFocus.current = false;
+    if (working) return;
+    const reviewEnded = reviewWasVisible.current && !restore;
+    reviewWasVisible.current = !!restore;
+    if (restoreActionFocus.current || reviewEnded) {
       (restoreReview.current ?? restorePicker.current)?.focus();
     }
-  }, [working]);
+    restoreActionFocus.current = false;
+    if (reviewEnded && restorePicker.current && !restoreStatus && !error) {
+      setRestoreStatus('Restore review ended. Choose the backup again.');
+    }
+  }, [error, restore, restoreStatus, working]);
 
   useEffect(() => {
     if (!restore) return;
@@ -255,10 +263,16 @@ export function SampleVault() {
         );
       } else if (reviewing) {
         setError(
-          'Could not verify this file. Choose an encrypted .pmbk backup from this sample vault.',
+          view === 'new'
+            ? 'Could not verify this file. Choose an encrypted .pmbk sample backup.'
+            : 'Could not verify this file. Choose an encrypted .pmbk backup from this sample vault.',
         );
       } else {
-        setError('The restore could not finish. The sample vault is locked.');
+        setError(
+          view === 'new'
+            ? 'The restore could not finish. Choose a sample backup to try again.'
+            : 'The restore could not finish. The sample vault is locked.',
+        );
       }
     } finally {
       if (!reviewing) setRestore(undefined);
@@ -321,8 +335,9 @@ export function SampleVault() {
             </p>
           </section>
         )}
-        {view === 'locked' && (
+        {(view === 'locked' || view === 'new') && (
           <SampleRestore
+            replacing={view === 'locked'}
             preview={restore?.preview}
             pending={
               pending === 'desktop_preview_restore' ? pending : undefined

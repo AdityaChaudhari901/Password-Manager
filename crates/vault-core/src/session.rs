@@ -393,7 +393,9 @@ impl VaultSession {
         let token = new_vault_id()?;
         self.stage_restore_with(
             admitted,
-            |binding| backup::stage_selected(&self.root, self.id, source, passphrase, binding),
+            |binding| {
+                backup::stage_opened(&self.root, Some(self.id), source, passphrase, Some(binding))
+            },
             |state, stage| {
                 let summary = stage.summary();
                 state.restore = Some((token, stage));

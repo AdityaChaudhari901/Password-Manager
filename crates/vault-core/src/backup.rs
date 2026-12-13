@@ -230,16 +230,16 @@ pub(crate) fn stage(
     verify_stage(root, selected, staged, passphrase, binding)
 }
 
-pub(crate) fn stage_selected(
+pub(crate) fn stage_opened(
     root: &Path,
-    selected: Uuid,
+    selected: Option<Uuid>,
     input: RestoreArchive,
     passphrase: &[u8],
-    binding: RestoreBinding,
+    binding: Option<RestoreBinding>,
 ) -> Result<VerifiedRestore, VaultError> {
     storage::validate_root(root)?;
-    let staged = archive::read_file(root, input.0, Some(selected), passphrase)?;
-    verify_stage(root, Some(selected), staged, passphrase, Some(binding))
+    let staged = archive::read_file(root, input.0, selected, passphrase)?;
+    verify_stage(root, selected, staged, passphrase, binding)
 }
 
 fn verify_stage(

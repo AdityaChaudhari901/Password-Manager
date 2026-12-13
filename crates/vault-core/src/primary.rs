@@ -7,8 +7,10 @@ use std::{
         Mutex, MutexGuard, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
+    time::Instant,
 };
 
+use crate::first_run::{FirstRun, PendingRestore};
 use crate::{
     CredentialDetails, CredentialFields, CredentialInput, CredentialMetadata,
     ProtectedVaultDirectory, RestoreArchive, RestorePreview, SessionError, SessionStatus,
@@ -48,6 +50,7 @@ pub struct PrimaryVault {
     session: OnceLock<VaultSession>,
     operation: Mutex<()>,
     admission: AtomicU64,
+    first_run: FirstRun,
     _lease: File,
     root: ProtectedVaultDirectory,
 }
@@ -62,10 +65,12 @@ impl PrimaryVault {
             Err(VaultError::Missing) => None,
             Err(error) => return Err(error),
         };
+        let first_run = FirstRun::new(session.is_none())?;
         Ok(Self {
             session: session.map_or_else(OnceLock::new, OnceLock::from),
             operation: Mutex::new(()),
             admission: AtomicU64::new(0),
+            first_run,
             _lease: lease,
             root,
         })
@@ -84,6 +89,7 @@ impl PrimaryVault {
         if self.session.get().is_some() {
             return Err(VaultError::AlreadyExists.into());
         }
+        self.discard_initial_restore();
         self.root.revalidate()?;
         let primary = self.root.path().join("primary");
         storage::require_absent(&primary, VaultError::AlreadyExists)?;
@@ -91,12 +97,7 @@ impl PrimaryVault {
         let stage = storage::staging_directory(self.root.path())?;
         storage::write_new(&stage.path().join("vault-id"), id.as_bytes())?;
         Vault::create(stage.path(), id, passphrase)?;
-        let session = VaultSession::new(primary.clone(), id, None)?;
-        storage::publish(stage, &primary)?;
-        self.session
-            .set(session)
-            .map_err(|_| VaultError::Integrity)?;
-        Ok(())
+        self.publish_initial(stage, id, None)
     }
 
     pub fn admission(&self) -> UnlockAdmission {
@@ -214,6 +215,14 @@ impl PrimaryVault {
         self.with_locked_admission(admission, || ()).is_some()
     }
 
+    pub fn permits_restore(&self, admission: UnlockAdmission) -> bool {
+        if admission.session.is_some() {
+            return self.permits_backup(admission);
+        }
+        let _state = self.first_run.state();
+        self.first_run_current(admission)
+    }
+
     /// Bind the native selection before handing the archive work to a worker.
     pub fn prepare_backup_destination(
         &self,
@@ -277,19 +286,35 @@ impl PrimaryVault {
         passphrase: &[u8],
     ) -> Result<RestorePreview, SessionError> {
         let _operation = self.operation()?;
-        let session = self.session.get().ok_or(SessionError::Locked)?;
+        if let Some(session) = self.session.get() {
+            self.root.revalidate()?;
+            return session.preview_restore(
+                |generation| self.current_record_admission(admission, generation),
+                source,
+                passphrase,
+            );
+        }
+        self.clear_initial_restore(admission)?;
         self.root.revalidate()?;
-        session.preview_restore(
-            |generation| self.current_record_admission(admission, generation),
-            source,
-            passphrase,
-        )
+        storage::require_absent(&self.root.path().join("primary"), VaultError::AlreadyExists)?;
+        let stage = PendingRestore::stage(self.root.path(), source, passphrase)?;
+        let mut state = self.first_run.state();
+        if !self.first_run_current(admission) {
+            return Err(SessionError::Locked);
+        }
+        let preview = stage.summary();
+        state.pending = Some(stage);
+        self.first_run.changed();
+        Ok(preview)
     }
 
     pub fn begin_restore_picker(&self, admission: UnlockAdmission) -> Result<(), SessionError> {
         let _operation = self.operation()?;
-        let session = self.session.get().ok_or(SessionError::Locked)?;
-        session.clear_restore(|generation| self.current_record_admission(admission, generation))
+        if let Some(session) = self.session.get() {
+            session.clear_restore(|generation| self.current_record_admission(admission, generation))
+        } else {
+            self.clear_initial_restore(admission)
+        }
     }
 
     /// Submit a preview only while its specific verified stage is still held by Rust.
@@ -299,11 +324,21 @@ impl PrimaryVault {
         token: Uuid,
         publish: impl FnOnce(std::time::Duration) -> T,
     ) -> Option<T> {
-        self.session.get()?.with_restore_preview(
-            |generation| self.current_record_admission(admission, generation),
-            token,
-            publish,
-        )
+        if let Some(session) = self.session.get() {
+            return session.with_restore_preview(
+                |generation| self.current_record_admission(admission, generation),
+                token,
+                publish,
+            );
+        }
+        let mut state = self.first_run.state();
+        let now = Instant::now();
+        state.expire(now);
+        let stage = state.pending.as_ref()?;
+        if !self.first_run_current(admission) || stage.token != token {
+            return None;
+        }
+        Some(publish(stage.expires_at().saturating_duration_since(now)))
     }
 
     pub fn confirm_restore(
@@ -312,14 +347,19 @@ impl PrimaryVault {
         token: Uuid,
     ) -> Result<(), SessionError> {
         let _operation = self.operation()?;
-        let session = self.session.get().ok_or(VaultError::RestoreExpired)?;
+        if let Some(session) = self.session.get() {
+            let stage = session.take_restore(
+                |generation| self.current_record_admission(admission, generation),
+                token,
+            )?;
+            self.root.revalidate()?;
+            stage.activate()?;
+            return Ok(());
+        }
+        let stage = self.take_initial_restore(admission, token)?;
         self.root.revalidate()?;
-        let stage = session.take_restore(
-            |generation| self.current_record_admission(admission, generation),
-            token,
-        )?;
-        stage.activate()?;
-        Ok(())
+        let (directory, id, expires) = stage.prepare_activation()?;
+        self.publish_initial(directory, id, Some((admission, expires)))
     }
 
     pub fn cancel_restore(
@@ -328,12 +368,82 @@ impl PrimaryVault {
         token: Uuid,
     ) -> Result<(), SessionError> {
         let _operation = self.operation()?;
-        let session = self.session.get().ok_or(VaultError::RestoreExpired)?;
-        drop(session.take_restore(
-            |generation| self.current_record_admission(admission, generation),
-            token,
-        )?);
+        if let Some(session) = self.session.get() {
+            drop(session.take_restore(
+                |generation| self.current_record_admission(admission, generation),
+                token,
+            )?);
+        } else {
+            drop(self.take_initial_restore(admission, token)?);
+        }
         Ok(())
+    }
+
+    fn clear_initial_restore(&self, admission: UnlockAdmission) -> Result<(), SessionError> {
+        let mut state = self.first_run.state();
+        if !self.first_run_current(admission) {
+            return Err(SessionError::Locked);
+        }
+        state.pending = None;
+        self.first_run.changed();
+        Ok(())
+    }
+
+    fn discard_initial_restore(&self) {
+        self.first_run.state().pending = None;
+        self.first_run.changed();
+    }
+
+    fn take_initial_restore(
+        &self,
+        admission: UnlockAdmission,
+        token: Uuid,
+    ) -> Result<PendingRestore, SessionError> {
+        let mut state = self.first_run.state();
+        state.expire(Instant::now());
+        if !self.first_run_current(admission)
+            || state
+                .pending
+                .as_ref()
+                .is_none_or(|stage| stage.token != token)
+        {
+            return Err(VaultError::RestoreExpired.into());
+        }
+        let stage = state.pending.take().ok_or(VaultError::RestoreExpired)?;
+        self.first_run.changed();
+        Ok(stage)
+    }
+
+    fn publish_initial(
+        &self,
+        stage: tempfile::TempDir,
+        id: Uuid,
+        restore: Option<(UnlockAdmission, Instant)>,
+    ) -> Result<(), SessionError> {
+        let primary = self.root.path().join("primary");
+        let session = VaultSession::new(primary.clone(), id, None)?;
+        let mut state = self.first_run.state();
+        self.root.revalidate_boundary()?;
+        storage::require_absent(&primary, VaultError::AlreadyExists)?;
+        if restore.is_some_and(|(admission, expires)| {
+            !self.first_run_current(admission) || Instant::now() >= expires
+        }) {
+            return Err(VaultError::RestoreExpired.into());
+        }
+        storage::publish(stage, &primary)?;
+        self.session
+            .set(session)
+            .map_err(|_| VaultError::Integrity)?;
+        state.stop();
+        self.first_run.changed();
+        Ok(())
+    }
+
+    fn first_run_current(&self, admission: UnlockAdmission) -> bool {
+        admission.session.is_none()
+            && admission.owner & INHIBITED == 0
+            && self.admission.load(Ordering::Acquire) == admission.owner
+            && self.session.get().is_none()
     }
 
     fn with_locked_admission<T>(
@@ -377,14 +487,14 @@ impl PrimaryVault {
                     Some((current.wrapping_add(NEXT_ADMISSION) | set) & !clear)
                 });
         };
-        match self.session.get() {
-            Some(session) => session.revoke(invalidate),
-            None => {
-                invalidate();
-                if let Some(session) = self.session.get() {
-                    session.lock();
-                }
-            }
+        let mut state = self.first_run.state();
+        if let Some(session) = self.session.get() {
+            drop(state);
+            session.revoke(invalidate);
+        } else {
+            invalidate();
+            state.pending = None;
+            self.first_run.changed();
         }
     }
 }
@@ -407,4 +517,44 @@ fn selected_session(path: &Path) -> Result<VaultSession, VaultError> {
         .require_clean_pair()
         .map_err(|_| VaultError::Integrity)?;
     VaultSession::new(path.to_owned(), id, None).map_err(|_| VaultError::Storage)
+}
+
+#[cfg(test)]
+mod first_run_tests {
+    use super::*;
+
+    #[test]
+    fn first_run_publication_rechecks_revocation_and_expiry_after_preparation() {
+        let temp = tempfile::tempdir().unwrap();
+        let owner = PrimaryVault::open(
+            ProtectedVaultDirectory::open_or_create(&temp.path().join("fixture")).unwrap(),
+        )
+        .unwrap();
+        let id = new_vault_id().unwrap();
+
+        let admission = owner.admission();
+        let stage = storage::staging_directory(owner.root.path()).unwrap();
+        let stage_path = stage.path().to_owned();
+        owner.system_event(SystemEvent::Suspend);
+        owner.system_event(SystemEvent::Resume);
+        let future = Instant::now() + std::time::Duration::from_secs(300);
+        assert!(matches!(
+            owner.publish_initial(stage, id, Some((admission, future))),
+            Err(SessionError::Vault(VaultError::RestoreExpired))
+        ));
+        assert!(!stage_path.exists());
+
+        let stage = storage::staging_directory(owner.root.path()).unwrap();
+        let stage_path = stage.path().to_owned();
+        assert!(matches!(
+            owner.publish_initial(stage, id, Some((owner.admission(), Instant::now()))),
+            Err(SessionError::Vault(VaultError::RestoreExpired))
+        ));
+        assert!(!stage_path.exists());
+        assert_eq!(owner.status(), PrimaryVaultStatus::Missing);
+        assert!(matches!(
+            storage::require_directory(&owner.root.path().join("primary")),
+            Err(VaultError::Missing)
+        ));
+    }
 }

@@ -33,6 +33,7 @@ export function isRestorePreview(result: unknown): result is RestorePreview {
 }
 
 export function SampleRestore({
+  replacing,
   preview,
   pending,
   working,
@@ -41,6 +42,7 @@ export function SampleRestore({
   reviewHeading,
   onAction,
 }: {
+  replacing: boolean;
   preview?: RestorePreview;
   pending?: RestoreAction;
   working: boolean;
@@ -74,8 +76,9 @@ export function SampleRestore({
             <dd>{preview.credentials}</dd>
           </dl>
           <p>
-            Restoring makes this backup the active sample vault. Your previous
-            encrypted vault is kept.
+            {replacing
+              ? 'Restoring makes this backup the active sample vault. Your previous encrypted vault is kept.'
+              : 'Confirm to set up this device with the verified sample backup. The restored vault starts locked.'}
           </p>
           <div className="sample-restore-actions">
             <button

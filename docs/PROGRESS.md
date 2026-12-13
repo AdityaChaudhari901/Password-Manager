@@ -543,3 +543,25 @@ The bundled retries exposed an intermittent stall in timed native dialog cancell
 The Impeccable context engine was unavailable. The restore screen uses the project's design guidance and the skill's local hardening references. Physical Windows lock and suspend, separate visual checks across themes and zoom, and independent security review remain open.
 
 **Next task — Continue M3.1.** Add restore from an encrypted sample archive to first-run onboarding. Settings follow within M3.1.
+
+## M3.1 — Restore during first-run onboarding
+
+**Status** — Verified on Windows x64, 2026-12-13. This closes the first-run restore slice of M3.1.
+
+The Windows onboarding screen offers restore from an encrypted `.pmbk` sample archive. Native code verifies the archive, shows authenticated date, vault ID and login count, and waits for separate confirmation. The verified archive remains in an encrypted stage under the protected app root. Confirmation checks that the approval is current and the primary path is empty, then publishes the locked vault without replacement. [First-run decision](DECISIONS.md#m31--restore-during-first-run-onboarding)
+
+The initial focused test exited 101 because the prior owner rejected restore before a primary existed. It passed once the first-run path was connected. Review identified a valid archive with a reserved nil vault ID that desktop startup could not reopen, and a race between temporary-stage cleanup and the protected-directory scan. The desktop rejects the reserved ID before preview and clears or takes the pending stage before scanning. The review screen returns focus to the picker when it expires or is revoked.
+
+The first workspace run exited 101 when the nil-ID test tried to publish its archive under an ancestor the test had already pinned. The fixture now writes that archive in its isolated source directory before opening the protected destination.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test --workspace --offline --locked` | Exit 0 with 82 passed and one child writer fixture listed as ignored and launched by its parent test. The native tests covered reserved ID rejection, cancel, replay, injected suspend and resume, expiry and revocation during publication, competing creation, occupied destination preservation, and reopening the restored encrypted sample record. |
+| `cargo test -p desktop --features custom-protocol --offline --locked -- --include-ignored --nocapture` | Exit 0 with eight passed. The disposable bundled WebView2 fixture verified first-run review, cancellation and focus return, explicit confirmation, and the locked screen after restore. It supplied disposable archive paths for successful selection and also covered the existing-vault backup and restore flow and cancelled the native file picker. |
+| `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` | Both exited 0. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm --filter desktop build`, and `node tests/e2e/desktop-preview.mjs` | All exited 0. JavaScript passed 26 tests. Disposable Edge confirmed that the loopback preview remains isolated from the bundled app. |
+| `pnpm build` and production web asset scan | Build exited 0 with the Windows executable and Chrome MV3 assets. The scan found none of the eight preview and Rust fixture markers. OpenSSL emitted its existing `LNK4099` debug-symbol warnings. |
+
+Impeccable’s local context engine was unavailable. The screen uses the project’s design guidance and the skill’s local hardening references. Physical Windows lock and suspend, visual checks across themes and zoom, and independent security review remain open.
+
+**Next task — Continue M3.1.** Implement and verify trusted desktop settings with synthetic fixtures.
