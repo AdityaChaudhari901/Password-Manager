@@ -1,5 +1,7 @@
 //! Version-one synthetic browser message types and validation.
 
+pub mod native_frame;
+
 use std::{fmt, marker::PhantomData};
 
 use serde::{

@@ -1,6 +1,6 @@
 # Windows native service IPC design draft
 
-**Status** — Awaiting human security design review. The M0.5 probe exercises the browser-launched adapter over stdio with synthetic `ping` and `status` messages. Its disposable host registration lists one test extension origin. The production boundary is described in [IMPLEMENTATION.md](../IMPLEMENTATION.md), sections 4, 5, 6.2 and 9.
+**Status** — Technical review findings recorded. Human approval is pending for Windows peer authentication and enrollment. The M0.5 probe exercises browser-launched stdio with synthetic `ping` and `status`. Its disposable host registration lists one test extension origin. The production boundary is described in [IMPLEMENTATION.md](../IMPLEMENTATION.md), sections 4, 5, 6.2 and 9.
 
 ## M0.6 shared synthetic message contract
 
@@ -23,3 +23,14 @@ Rust checks the raw UTF-8 JSON bytes and enforces a 1,024-byte limit before deco
 ## Review evidence
 
 Before secret-bearing integration, exercise unauthorized same-user and cross-user callers, remote connections, pipe squatting, forged origins, revoked enrollment, replay, malformed or oversized requests, disconnect and restart, and simultaneous browsers around a single lock state. Verify that a rejected or stale request never falls back to a separate vault owner or a broader privilege. Malware running as the same user remains a residual risk. See the [threat model](THREAT_MODEL.md).
+
+## M3.2 technical review findings
+
+| Boundary | Required design evidence |
+| --- | --- |
+| Browser to adapter | The browser enforces the manifest allowlist for its own launches. The origin supplied to the executable is context. Approval needs a defined basis for trusting an enrolled browser instance and rejecting an unrelated local process before it can act on that enrollment. [Chromium security FAQ](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/extensions/docs/security_faq.md#what-security-does-the-native-messaging-api-provide) |
+| Adapter to service | Specify what each endpoint verifies on the live connection and how the trusted identity is provisioned and protected from other processes in the same Windows logon. The design must reject remote connections and fail closed if the service cannot claim its endpoint. Use a deliberate pipe DACL with individual rights for clients. Generic write permission also grants the right to create a pipe instance. [Pipe creation](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew) · [Pipe access rights](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights) |
+| Enrollment and recovery | Specify first trust, what the native user confirms, the privileges stored for each browser, and how updates, revocation, and restart affect trust. Distinguish an unrelated same-user process from compromise inside an approved process. Record the remaining risk explicitly. Demonstrate that rejected peers observe neither vault state nor credential metadata. |
+| Service ownership | The Tauri app currently instantiates `PrimaryVault` directly. A service transition must retain one owner, keep native unlock, and prevent fallback to a second owner on disconnect. Demonstrate that both synthetic clients observe the same lock state and that restart, revocation, and disconnect invalidate their grants. |
+
+The fixed Chromium stdio framing can be verified independently with the synthetic probe. It uses a native-order 32-bit length prefix, the existing 1,024-byte cap, and the existing public replies. This evidence covers framing and stream handling. Windows named-pipe peer authentication and enrollment require their own approved contract. [Chrome native messaging protocol](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging#native-messaging-protocol)

@@ -1,9 +1,9 @@
 use std::io::{self, Read, Write};
 
+use password_manager_protocol::{MAX_MESSAGE_BYTES, native_frame};
 use serde::Deserialize;
 use serde_json::json;
 
-const MAX_FRAME: usize = 1024;
 const VERSION: u32 = 1;
 
 #[derive(Deserialize)]
@@ -32,24 +32,9 @@ fn main() -> io::Result<()> {
 }
 
 fn run(mut input: impl Read, mut output: impl Write) -> io::Result<()> {
-    loop {
-        let mut prefix = [0; 4];
-        match input.read_exact(&mut prefix[..1]) {
-            Ok(()) => input.read_exact(&mut prefix[1..])?,
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(error) => return Err(error),
-        }
-        let length = u32::from_ne_bytes(prefix) as usize;
-        if !(1..=MAX_FRAME).contains(&length) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid frame size",
-            ));
-        }
-
-        let mut body = [0; MAX_FRAME];
-        input.read_exact(&mut body[..length])?;
-        let request: Request = serde_json::from_slice(&body[..length])
+    let mut buffer = [0; MAX_MESSAGE_BYTES];
+    while let Some(body) = native_frame::read(&mut input, &mut buffer)? {
+        let request: Request = serde_json::from_slice(body)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid probe request"))?;
         if request.version != VERSION {
             return Err(io::Error::new(
@@ -65,10 +50,9 @@ fn run(mut input: impl Read, mut output: impl Write) -> io::Result<()> {
             "version": VERSION, "id": request.id, "ok": true, "result": result,
             "pid": std::process::id(),
         }))?;
-        output.write_all(&(reply.len() as u32).to_ne_bytes())?;
-        output.write_all(&reply)?;
-        output.flush()?;
+        native_frame::write(&mut output, &reply)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]

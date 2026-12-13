@@ -2060,6 +2060,7 @@ dependencies = [
 name = "native-messaging-probe"
 version = "0.0.1"
 dependencies = [
+ "password-manager-protocol",
  "serde",
  "serde_json",
 ]

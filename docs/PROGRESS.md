@@ -586,3 +586,20 @@ The test-first native check exited 101 because the settings API did not exist. T
 Impeccable’s context engine was unavailable. The settings screen uses the project’s design guidance and the skill’s local hardening references. The existing theme tokens used for the settings controls yielded label contrast above 13:1 and control border contrast above 3:1 in both themes. Physical Windows lock and suspend, a separate assistive-technology pass, and independent security review remain open.
 
 **Next task — M3.2 native IPC security design review.** The service and enrollment implementation awaits human approval of the [native IPC design](NATIVE_IPC.md).
+
+## M3.2 — Synthetic native messaging framing
+
+**Status** — Framing verified on Windows x64. Service authentication and enrollment remain pending design approval.
+
+The existing synthetic `ping` and `status` probe now uses one shared stdio frame reader and writer from the Rust protocol crate. The reader rejects invalid lengths before reading the body and distinguishes a clean disconnect from a truncated frame. The writer enforces the same 1,024-byte bound, flushes each reply and reports a closed stream. The lifecycle probe retains its numeric correlation IDs, process ID and synthetic reply values. The M3.2 review records which guarantees the browser allowlist and Windows pipe permissions provide and which guarantees still require a peer identity and enrollment design. [Technical review findings](NATIVE_IPC.md#m32-technical-review-findings)
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test -p password-manager-protocol --test native_frame --offline --locked` | Test-first run exited 101 because the shared framing API did not exist. |
+| `cargo test -p password-manager-protocol -p native-messaging-probe --offline --locked` | Exit 0 with nine passed. Checks covered consecutive requests, exact wire output, clean EOF, truncated frames, rejection of empty and oversized frames, and flush failure. The Rust envelope and probe compatibility tests also passed. |
+| `cargo fmt --all -- --check` and `cargo clippy -p password-manager-protocol -p native-messaging-probe --all-targets --offline --locked -- -D warnings` | Both exited 0. |
+| `cargo build -p native-messaging-probe --offline --locked` and direct child-process stdio smoke check | Build exited 0. The smoke check sent consecutive `ping` and `status` frames and read two matching replies. A separate run rejected an oversized prefix with no reply. The first smoke invocation used the wrong argument index for the executable path. The corrected invocation exited 0. |
+
+The focused checks exercised only local synthetic streams. No host registration or real browser profile was required. The production browser and desktop applications were outside the framing change.
+
+**Next task — Continue M3.2 security design review.** Choose and approve how the Windows adapter and service verify each other, how the trusted desktop confirms enrollment, and how revocation survives restarts. Confirm that an unrelated process running as the same user cannot act on an enrollment before connecting the vault owner to the service.
