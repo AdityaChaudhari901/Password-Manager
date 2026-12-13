@@ -15,6 +15,13 @@ const MINIMUM_IDLE: Duration = Duration::from_secs(60);
 const DEFAULT_IDLE: Duration = Duration::from_secs(300);
 const MAXIMUM_IDLE: Duration = Duration::from_secs(3600);
 
+pub(crate) fn validate_idle(idle: Duration) -> Result<(), VaultError> {
+    if !(MINIMUM_IDLE..=MAXIMUM_IDLE).contains(&idle) {
+        return Err(VaultError::InvalidInput);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionStatus {
     Locked,
@@ -73,6 +80,7 @@ impl std::error::Error for SessionError {}
 #[derive(Default)]
 struct State {
     vault: Option<Vault>,
+    idle: Duration,
     deadline: Option<Instant>,
     generation: u64,
     busy: bool,
@@ -168,7 +176,6 @@ impl Shared {
 pub struct VaultSession {
     root: PathBuf,
     id: Uuid,
-    idle: Duration,
     shared: Arc<Shared>,
     timer: Option<JoinHandle<()>>,
 }
@@ -193,11 +200,12 @@ impl VaultSession {
         idle: Duration,
         now: impl Fn() -> Instant + Send + Sync + 'static,
     ) -> Result<Self, SessionError> {
-        if !(MINIMUM_IDLE..=MAXIMUM_IDLE).contains(&idle) {
-            return Err(VaultError::InvalidInput.into());
-        }
+        validate_idle(idle)?;
         let shared = Arc::new(Shared {
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State {
+                idle,
+                ..State::default()
+            }),
             changed: Condvar::new(),
             now: Box::new(now),
         });
@@ -209,29 +217,35 @@ impl VaultSession {
         Ok(Self {
             root,
             id,
-            idle,
             shared,
             timer: Some(timer),
         })
     }
 
     pub fn unlock(&self, passphrase: &[u8]) -> Result<(), SessionError> {
-        self.unlock_if(passphrase, |_| true)
+        self.unlock_if(passphrase, None, |_| true)
     }
 
     pub(crate) fn unlock_if(
         &self,
         passphrase: &[u8],
+        idle: Option<Duration>,
         admitted: impl FnOnce(u64) -> bool,
     ) -> Result<(), SessionError> {
-        self.unlock_with(admitted, || Vault::open(&self.root, self.id, passphrase))
+        self.unlock_with(idle, admitted, || {
+            Vault::open(&self.root, self.id, passphrase)
+        })
     }
 
     fn unlock_with(
         &self,
+        idle: Option<Duration>,
         admitted: impl FnOnce(u64) -> bool,
         open: impl FnOnce() -> Result<Vault, VaultError>,
     ) -> Result<(), SessionError> {
+        if let Some(idle) = idle {
+            validate_idle(idle)?;
+        }
         let generation = {
             let mut state = self.shared.state();
             let now = (self.shared.now)();
@@ -261,7 +275,8 @@ impl VaultSession {
         }
         state.vault = Some(opened?);
         state.generation = state.generation.wrapping_add(1);
-        state.deadline = Some(now + self.idle);
+        state.idle = idle.unwrap_or(state.idle);
+        state.deadline = Some(now + state.idle);
         self.shared.changed.notify_one();
         Ok(())
     }
@@ -368,7 +383,7 @@ impl VaultSession {
     }
 
     pub fn change_passphrase(&self, current: &[u8], new: &[u8]) -> Result<(), SessionError> {
-        self.change_with(current, new, crate::storage::replace_wrapper)
+        self.change_with(current, new, crate::storage::replace_file)
     }
 
     /// The selected live vault must be locked before previewing a replacement.
@@ -589,7 +604,7 @@ impl VaultSession {
         }
         state.vault = Some(work.vault);
         if result.is_ok() {
-            state.deadline = Some(now + self.idle);
+            state.deadline = Some(now + state.idle);
             self.shared.changed.notify_one();
         }
         Ok(result?)

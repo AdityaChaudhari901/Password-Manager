@@ -146,6 +146,22 @@ fn preview_timer_drops_the_stage_and_releases_selection() {
 }
 
 #[test]
+fn configured_unlock_timeout_applies_after_vault_activity() {
+    let (directory, original) = fixture();
+    drop(original);
+    let (session, time) = clocked(&directory, DEFAULT_IDLE);
+    session
+        .unlock_if(OLD, Some(Duration::from_secs(60)), |_| true)
+        .unwrap();
+    advance(&session, &time, 59);
+    assert!(session.list_credentials("", 1, 0).is_ok());
+    advance(&session, &time, 59);
+    assert_eq!(session.status(), SessionStatus::Unlocked);
+    advance(&session, &time, 1);
+    assert_eq!(session.status(), SessionStatus::Locked);
+}
+
+#[test]
 fn idle_timer_closes_an_unused_vault_at_the_exact_deadline() {
     let (directory, session) = fixture();
     drop(session);
@@ -179,6 +195,7 @@ fn idle_timer_closes_an_unused_vault_at_the_exact_deadline() {
     );
     assert_eq!(
         session.unlock_with(
+            None,
             |current| current == admission,
             || panic!("expired admission opened a vault")
         ),
@@ -227,11 +244,12 @@ fn only_successful_activity_extends_a_configured_timeout() {
 fn a_lock_during_unlock_or_a_read_discards_the_in_flight_result() {
     let (directory, session) = fixture();
     let unlocked = session.unlock_with(
+        None,
         |_| true,
         || {
             let vault = Vault::open(directory.path(), ID, OLD)?;
             assert_eq!(
-                session.unlock_with(|_| true, || panic!("second authentication admitted")),
+                session.unlock_with(None, |_| true, || panic!("second authentication admitted")),
                 Err(SessionError::Busy)
             );
             session.system_event(SystemEvent::Suspend);
@@ -292,6 +310,7 @@ fn passphrase_backoff_caps_and_measures_from_authentication_completion() {
     for seconds in [1, 2, 4, 8, 16, 30, 30] {
         assert_eq!(
             session.unlock_with(
+                None,
                 |_| true,
                 || {
                     advance(&session, &time, 5);
@@ -302,7 +321,7 @@ fn passphrase_backoff_caps_and_measures_from_authentication_completion() {
         );
         session.lock();
         assert_eq!(
-            session.unlock_with(|_| true, || panic!("authentication before deadline")),
+            session.unlock_with(None, |_| true, || panic!("authentication before deadline")),
             Err(SessionError::RetryAfter(Duration::from_secs(seconds)))
         );
         advance(&session, &time, seconds);
@@ -318,7 +337,7 @@ fn passphrase_backoff_caps_and_measures_from_authentication_completion() {
     );
     session.lock();
     assert_eq!(
-        session.unlock_with(|_| true, || panic!("delay was reset by lock")),
+        session.unlock_with(None, |_| true, || panic!("delay was reset by lock")),
         Err(SessionError::RetryAfter(Duration::from_secs(1)))
     );
 }
@@ -343,7 +362,7 @@ fn wrapper_change_reconciles_reports_of_failure_and_fails_closed_when_uncertain(
                 Vault::open(directory.path(), ID, OLD),
                 Err(VaultError::Busy)
             ));
-            crate::storage::replace_wrapper(source, target)?;
+            crate::storage::replace_file(source, target)?;
             Err(VaultError::Storage)
         })
         .unwrap();

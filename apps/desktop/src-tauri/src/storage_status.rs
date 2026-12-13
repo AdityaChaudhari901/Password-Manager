@@ -5,10 +5,10 @@ use std::sync::{
 };
 
 use password_manager_vault_core::{
-    new_vault_id, PrimaryVault, PrimaryVaultStatus, ProtectedVaultDirectory, RestoreArchive,
-    RestorePreview, SessionError, UnlockAdmission, Uuid, VaultError,
+    new_vault_id, DesktopSettings, PrimaryVault, PrimaryVaultStatus, ProtectedVaultDirectory,
+    RestoreArchive, RestorePreview, SessionError, UnlockAdmission, Uuid, VaultError,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{
     ipc::{Invoke, InvokeBody, InvokeError, InvokeMessage},
     App, Builder, Manager, Runtime, Url, Webview, WebviewWindow,
@@ -154,6 +154,8 @@ fn dispatch<R: Runtime>(invoke: Invoke<R>) -> bool {
             | "desktop_preview_restore"
             | "desktop_confirm_restore"
             | "desktop_cancel_restore"
+            | "desktop_get_settings"
+            | "desktop_save_settings"
             | "desktop_lock"
     ) && !vault_commands::is_command(command)
     {
@@ -215,6 +217,29 @@ fn dispatch<R: Runtime>(invoke: Invoke<R>) -> bool {
             owner.lock();
             invoke.resolver.resolve(());
         }
+        "desktop_get_settings" => invoke.resolver.respond_async(async move {
+            run_operation(move || Ok(owner.settings()?))
+                .await
+                .map_err(InvokeError::from)
+        }),
+        "desktop_save_settings" => {
+            let preferences = match invoke.message.payload() {
+                InvokeBody::Json(args) => args
+                    .get("payload")
+                    .filter(|payload| payload.is_object())
+                    .and_then(|payload| DesktopSettings::deserialize(payload).ok()),
+                InvokeBody::Raw(_) => None,
+            };
+            if let Some(preferences) = preferences {
+                invoke.resolver.respond_async(async move {
+                    run_operation(move || owner.save_settings(admission, preferences))
+                        .await
+                        .map_err(InvokeError::from)
+                });
+            } else {
+                invoke.resolver.reject("INVALID_REQUEST");
+            }
+        }
         "desktop_create_backup" | "desktop_preview_restore" => {
             let kind = if command == "desktop_create_backup" {
                 ArchivePicker::BackupFolder
@@ -257,7 +282,7 @@ fn admit<R: Runtime>(
     let has_payload = vault_commands::is_command(message.command())
         || matches!(
             message.command(),
-            "desktop_confirm_restore" | "desktop_cancel_restore"
+            "desktop_confirm_restore" | "desktop_cancel_restore" | "desktop_save_settings"
         );
     let has_ticket = has_payload
         || matches!(
@@ -720,6 +745,8 @@ mod tests {
             "desktop_preview_restore",
             "desktop_confirm_restore",
             "desktop_cancel_restore",
+            "desktop_get_settings",
+            "desktop_save_settings",
         ] {
             assert!(
                 test::get_ipc_response(&other, request(command, bundled_url.clone(), empty()))
@@ -886,6 +913,15 @@ mod tests {
                                 button(label).click();
                             };
                             const invoke = window.__TAURI__.core.invoke;
+                            const reject = async (command, input, expected) => {
+                                try {
+                                    await invoke(command, input);
+                                    throw new Error();
+                                } catch (error) {
+                                    if (error !== expected) throw error;
+                                }
+                            };
+                            const theme = () => getComputedStyle(document.documentElement).colorScheme;
                             try {
                                 if (await invoke('desktop_storage_status') !== 'ready') throw new Error();
                                 await waitFor(() => window.__PM_VAULT_DOCUMENT__);
@@ -902,10 +938,44 @@ mod tests {
                                         if (error !== 'DENIED') throw error;
                                     }
                                     await waitFor(() => heading() === 'Sample vault locked');
+                                    await waitFor(() => theme() === 'dark');
+                                    const preferences = await invoke('desktop_get_settings', args);
+                                    if (preferences.theme !== 'dark' || preferences.idle_minutes !== 2) throw new Error();
                                     document.title = 'Vault fixture passed';
                                     return;
                                 }
                                 if (initial !== 'new' || document.querySelector('input')) throw new Error();
+                                document.title = 'Vault fixture step settings';
+                                const [, settingsAdmission] = await invoke('desktop_vault_status', args);
+                                const settingsArgs = { ...args, admission: settingsAdmission };
+                                const preference = { theme: 'dark', idle_minutes: 2 };
+                                await reject('desktop_get_settings', { document: '00000000-0000-0000-0000-000000000000' }, 'DENIED');
+                                await reject('desktop_save_settings', { ...settingsArgs, payload: { ...preference, idle_minutes: 0 } }, 'INVALID_REQUEST');
+                                await reject('desktop_save_settings', { ...settingsArgs, payload: { ...preference, path: 'unexpected' } }, 'INVALID_REQUEST');
+                                await reject('desktop_save_settings', { ...settingsArgs, payload: ['dark', 60] }, 'INVALID_REQUEST');
+                                await click('Settings');
+                                const themeField = () => document.querySelector('select[name=theme]');
+                                const idleField = () => document.querySelector('input[name=idle_minutes]');
+                                await waitFor(() => heading() === 'Settings' && themeField() && idleField());
+                                if (themeField().value !== 'system' || idleField().value !== '5') throw new Error();
+                                await waitFor(() => document.activeElement === document.querySelector('h1'));
+                                document.body.style.zoom = '2';
+                                if (document.documentElement.scrollWidth > innerWidth) throw new Error();
+                                document.body.style.zoom = '';
+                                themeField().value = 'light';
+                                idleField().value = '2';
+                                await waitFor(() => button('Save settings'));
+                                button('Save settings').focus();
+                                button('Save settings').click();
+                                await waitFor(() => theme() === 'light');
+                                if (document.activeElement !== button('Save settings')) throw new Error();
+                                themeField().value = 'dark';
+                                themeField().dispatchEvent(new Event('change', { bubbles: true }));
+                                await waitFor(() => !document.querySelector('.sample-settings [role=status]')?.textContent);
+                                await click('Save settings');
+                                await waitFor(() => theme() === 'dark');
+                                await click('Back to vault');
+                                await waitFor(() => document.activeElement === button('Settings'));
                                 document.title = 'Vault fixture step first-run preview';
                                 await waitFor(() => button('Create sample vault'));
                                 if (document.querySelector('input') || document.documentElement.scrollWidth > innerWidth) throw new Error();
@@ -930,17 +1000,12 @@ mod tests {
                                 document.title = 'Vault fixture records';
                                 const [, recordAdmission] = await invoke('desktop_vault_status', args);
                                 const recordArgs = { ...args, admission: recordAdmission };
+                                if (button('Settings')) throw new Error();
+                                await reject('desktop_save_settings', { ...recordArgs, payload: preference }, 'LOCKED');
+                                await reject('desktop_save_settings', { ...settingsArgs, payload: preference }, 'STALE');
                                 const field = name => document.querySelector(`[name="${name}"]`);
                                 const resultTitle = title => [...document.querySelectorAll('.preview-list li strong')]
                                     .find(item => item.textContent === title);
-                                const reject = async (command, input, expected) => {
-                                    try {
-                                        await invoke(command, input);
-                                        throw new Error();
-                                    } catch (error) {
-                                        if (error !== expected) throw error;
-                                    }
-                                };
                                 const generatorOptions = { length: 24, lowercase: true, uppercase: true,
                                     digits: true, symbols: true, exclude_ambiguous: true };
                                 const generate = 'desktop_generate_sample';

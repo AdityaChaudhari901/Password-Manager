@@ -13,6 +13,7 @@ mod protected_directory;
 mod rewrap;
 mod schema;
 mod session;
+mod settings;
 mod storage;
 
 use std::{fmt, fs::File, path::Path};
@@ -26,6 +27,7 @@ pub use primary::{PrimaryVault, PrimaryVaultStatus, UnlockAdmission};
 pub use protected_directory::ProtectedVaultDirectory;
 use rusqlite::{Connection, OpenFlags};
 pub use session::{RestorePreview, SessionError, SessionStatus, SystemEvent, VaultSession};
+pub use settings::{DesktopSettings, DesktopTheme};
 pub use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

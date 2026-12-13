@@ -16,6 +16,8 @@
     "allow-desktop-create-backup",
     "allow-desktop-preview-restore",
     "allow-desktop-confirm-restore",
-    "allow-desktop-cancel-restore"
+    "allow-desktop-cancel-restore",
+    "allow-desktop-get-settings",
+    "allow-desktop-save-settings"
   ]
 }

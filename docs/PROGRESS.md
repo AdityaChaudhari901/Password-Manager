@@ -565,3 +565,24 @@ The first workspace run exited 101 when the nil-ID test tried to publish its arc
 Impeccable’s local context engine was unavailable. The screen uses the project’s design guidance and the skill’s local hardening references. Physical Windows lock and suspend, visual checks across themes and zoom, and independent security review remain open.
 
 **Next task — Continue M3.1.** Implement and verify trusted desktop settings with synthetic fixtures.
+
+## M3.1 — Trusted desktop settings
+
+**Status** — Settings verified on Windows x64, 2026-12-13. Physical lifecycle verification remains open for M3.1.
+
+The Windows sample app offers system, light and dark themes and an inactivity timeout of 1–60 minutes. Settings can be edited from onboarding or the locked screen. Rust saves only these two preferences in the protected application root and applies the timeout on the next unlock. Missing or unreadable preferences use the five-minute default and system theme. Settings stay on this device across restart and remain outside encrypted vault backups. [Settings decision](DECISIONS.md#m31--local-desktop-settings)
+
+The test-first native check exited 101 because the settings API did not exist. The bundled fixture also exited 101 at the settings step before the command and screen were wired. Restricted-shell runs failed to create the protected test directory in both a new settings test and existing vault tests. The native settings check passed in an approved disposable Windows context. Review narrowed settings entry to onboarding and locked views to preserve drafts, corrected focus and feedback after editing, and added object-only checks at both preference boundaries.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test --workspace --offline --locked` | Exit 0 with 84 passed and one child writer fixture listed as ignored and launched by its parent test. The new settings tests covered the saved timeout at the exact deadline after authorized activity, protected persistence across owner restart, recovery from oversized or non-object settings, and denial for out-of-range, unlocked or revoked writes. |
+| `cargo test -p desktop --features custom-protocol --offline --locked -- --include-ignored --nocapture` | Exit 0 with eight passed. The bundled WebView2 fixture checked default settings, light and dark selections, reflow at 200% zoom, focus entry, focus retention and return, and persistence after reload. It denied a foreign document, stale and unlocked writes, and malformed values or fields. It repeated first-run and existing-vault restore, backup, and record workflows. |
+| `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` | Both exited 0. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test`, and `pnpm --filter desktop build` | All exited 0. JavaScript passed 26 tests. |
+| `node tests/e2e/desktop-preview.mjs` | Exit 0 on its isolated rerun. The first attempt timed out connecting to disposable Edge while the native suites and build ran. The successful rerun verified the loopback preview and production bundle exclusion under `NODE_ENV=development`. |
+| `pnpm build` and production web asset scan | Exit 0 with the Windows executable and Chrome MV3 assets. None of the eight preview and Rust fixture markers appeared in the desktop web bundle. OpenSSL emitted the existing `LNK4099` debug-symbol warning. |
+
+Impeccable’s context engine was unavailable. The settings screen uses the project’s design guidance and the skill’s local hardening references. The existing theme tokens used for the settings controls yielded label contrast above 13:1 and control border contrast above 3:1 in both themes. Physical Windows lock and suspend, a separate assistive-technology pass, and independent security review remain open.
+
+**Next task — M3.2 native IPC security design review.** The service and enrollment implementation awaits human approval of the [native IPC design](NATIVE_IPC.md).

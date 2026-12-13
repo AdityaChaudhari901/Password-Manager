@@ -271,7 +271,7 @@ pub(crate) fn windows_path(path: &Path) -> Result<Vec<u16>, VaultError> {
     Ok(wide)
 }
 
-pub(crate) fn replace_wrapper(source: &Path, target: &Path) -> Result<(), VaultError> {
+pub(crate) fn replace_file(source: &Path, target: &Path) -> Result<(), VaultError> {
     require_file(source)?;
     require_file(target)?;
     move_file(

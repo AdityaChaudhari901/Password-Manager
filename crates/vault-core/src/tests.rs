@@ -523,10 +523,10 @@ fn windows_selection_replacement_substrate_preserves_both_fixture_generations() 
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .open(&active)
         .unwrap();
-    assert!(storage::replace_wrapper(&staged, &active).is_err());
+    assert!(storage::replace_file(&staged, &active).is_err());
     assert_eq!(fs::read(&active).unwrap(), ONE.as_bytes());
     drop(deny_replacement);
-    storage::replace_wrapper(&staged, &active).unwrap();
+    storage::replace_file(&staged, &active).unwrap();
     assert_eq!(fs::read(&active).unwrap(), TWO.as_bytes());
     assert_eq!(
         fs::read(first.join("fixture")).unwrap(),

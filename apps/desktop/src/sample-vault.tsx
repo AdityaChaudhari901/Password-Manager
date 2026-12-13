@@ -11,6 +11,13 @@ import {
   type RestorePreview,
   SampleRestore,
 } from './sample-restore';
+import {
+  type DesktopSettings,
+  defaultSettings,
+  isDesktopSettings,
+  type LoadedSettings,
+  SampleSettings,
+} from './sample-settings';
 import './preview.css';
 
 type View = 'checking' | 'new' | 'locked' | 'unlocked' | 'unavailable';
@@ -64,11 +71,15 @@ export function SampleVault() {
   const [error, setError] = useState('');
   const [backupStatus, setBackupStatus] = useState('');
   const [restoreStatus, setRestoreStatus] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState<LoadedSettings>();
   const [restore, setRestore] = useState<{
     admission: string;
     preview: RestorePreview;
   }>();
   const heading = useRef<HTMLHeadingElement>(null);
+  const settingsButton = useRef<HTMLButtonElement>(null);
+  const returnToSettings = useRef(false);
   const backupButton = useRef<HTMLButtonElement>(null);
   const restoreBackupFocus = useRef(false);
   const restorePicker = useRef<HTMLButtonElement>(null);
@@ -80,6 +91,9 @@ export function SampleVault() {
   const admission = useRef<string | undefined>(undefined);
   const [recordTicket, setRecordTicket] = useState<string>();
   const working = pending !== undefined;
+  const available = view !== 'checking' && view !== 'unavailable';
+  const canEditSettings = view === 'new' || view === 'locked';
+  const showSettings = canEditSettings && settingsOpen;
 
   const refresh = useCallback(async () => {
     const version = ++request.current;
@@ -101,11 +115,13 @@ export function SampleVault() {
               : undefined,
           );
           setRecordTicket(result[0] === 'unlocked' ? result[1] : undefined);
+          if (result[0] === 'unlocked') setSettingsOpen(false);
           setView(result[0]);
         } else {
           admission.current = undefined;
           setRestore(undefined);
           setRecordTicket(undefined);
+          setSettingsOpen(false);
           setView('unavailable');
         }
       }
@@ -114,6 +130,7 @@ export function SampleVault() {
         admission.current = undefined;
         setRestore(undefined);
         setRecordTicket(undefined);
+        setSettingsOpen(false);
         setView('unavailable');
       }
     }
@@ -131,8 +148,40 @@ export function SampleVault() {
   }, [refresh]);
 
   useEffect(() => {
-    if (view !== 'checking') heading.current?.focus();
-  }, [view]);
+    if (!available) return;
+    let current = true;
+    void invokeDesktop('desktop_get_settings')
+      .then((values) => {
+        if (!isDesktopSettings(values)) throw new Error('Invalid settings');
+        if (current) setSettings({ values });
+      })
+      .catch(() => {
+        if (current) {
+          setSettings({
+            values: defaultSettings,
+            warning:
+              'Saved settings could not be read. Default settings are shown.',
+          });
+        }
+      });
+    return () => {
+      current = false;
+    };
+  }, [available]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = settings?.values.theme ?? 'system';
+  }, [settings]);
+
+  useEffect(() => {
+    if (showSettings || view === 'checking') return;
+    if (returnToSettings.current && settingsButton.current) {
+      returnToSettings.current = false;
+      settingsButton.current.focus();
+    } else {
+      heading.current?.focus();
+    }
+  }, [showSettings, view]);
 
   useEffect(() => {
     if (!working && restoreBackupFocus.current) {
@@ -172,6 +221,14 @@ export function SampleVault() {
   const recordSavedAfterLock = useCallback(() => {
     setError('The sample login was saved before the vault locked.');
   }, []);
+
+  async function saveSettings(values: DesktopSettings) {
+    await invokeDesktop('desktop_save_settings', {
+      admission: admission.current,
+      payload: values,
+    });
+    setSettings({ values });
+  }
 
   async function run(action: VaultAction) {
     if (busy.current || restore) return;
@@ -290,11 +347,38 @@ export function SampleVault() {
     <main className="preview">
       <header className="preview-bar">
         <strong>Password Manager</strong>
-        <span>Synthetic testing only</span>
+        <div className="sample-vault-header-actions">
+          <span>Synthetic testing only</span>
+          {canEditSettings && !showSettings && (
+            <button
+              ref={settingsButton}
+              type="button"
+              disabled={working || !!restore}
+              onClick={() => {
+                setError('');
+                setSettingsOpen(true);
+              }}
+            >
+              Settings
+            </button>
+          )}
+        </div>
       </header>
+      {showSettings && (
+        <SampleSettings
+          settings={settings}
+          onBack={() => {
+            returnToSettings.current = true;
+            setError('');
+            setSettingsOpen(false);
+          }}
+          onSave={saveSettings}
+        />
+      )}
       <section
         className={view === 'unlocked' ? 'preview-content' : 'preview-intro'}
         aria-busy={working}
+        hidden={showSettings}
       >
         <h1 ref={heading} tabIndex={-1}>
           {screen.title}
@@ -363,7 +447,7 @@ export function SampleVault() {
           </div>
         )}
       </section>
-      {error && (
+      {error && !showSettings && (
         <p className="preview-intro sample-error" role="alert">
           {error}
         </p>

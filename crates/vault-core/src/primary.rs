@@ -12,9 +12,9 @@ use std::{
 
 use crate::first_run::{FirstRun, PendingRestore};
 use crate::{
-    CredentialDetails, CredentialFields, CredentialInput, CredentialMetadata,
+    CredentialDetails, CredentialFields, CredentialInput, CredentialMetadata, DesktopSettings,
     ProtectedVaultDirectory, RestoreArchive, RestorePreview, SessionError, SessionStatus,
-    SystemEvent, Uuid, Vault, VaultError, VaultSession, backup, new_vault_id, storage,
+    SystemEvent, Uuid, Vault, VaultError, VaultSession, backup, new_vault_id, settings, storage,
 };
 
 const SUSPENDED: u64 = 1;
@@ -107,6 +107,30 @@ impl PrimaryVault {
         }
     }
 
+    pub fn settings(&self) -> Result<DesktopSettings, VaultError> {
+        settings::read(&self.root)
+    }
+
+    pub fn save_settings(
+        &self,
+        admission: UnlockAdmission,
+        preferences: DesktopSettings,
+    ) -> Result<(), SessionError> {
+        let _operation = self.operation()?;
+        let write = || settings::write(&self.root, preferences);
+        if self.session.get().is_some() {
+            self.with_locked_admission(admission, write)
+                .ok_or(SessionError::Locked)??;
+        } else {
+            let _state = self.first_run.state();
+            if !self.first_run_current(admission) {
+                return Err(SessionError::Locked);
+            }
+            write()?;
+        }
+        Ok(())
+    }
+
     pub fn unlock(
         &self,
         passphrase: &[u8],
@@ -125,7 +149,8 @@ impl PrimaryVault {
             return Err(SessionError::AlreadyUnlocked);
         }
         self.root.revalidate()?;
-        session.unlock_if(passphrase, |generation| {
+        let idle = self.settings().unwrap_or_default().timeout()?;
+        session.unlock_if(passphrase, Some(idle), |generation| {
             allowed() && admission.session == Some(generation)
         })
     }

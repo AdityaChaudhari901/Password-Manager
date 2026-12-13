@@ -30,6 +30,8 @@ type Command =
   | 'desktop_list_records'
   | 'desktop_get_record'
   | 'desktop_save_record'
+  | 'desktop_get_settings'
+  | 'desktop_save_settings'
   | 'desktop_generate_sample';
 
 export async function invokeDesktop<T = unknown>(

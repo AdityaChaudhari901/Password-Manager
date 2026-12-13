@@ -65,7 +65,7 @@ impl VerifiedRestore {
 
     /// Activates this verified stage and leaves every previous generation in place.
     pub fn activate(self) -> Result<(), VaultError> {
-        self.activate_with(storage::replace_wrapper)
+        self.activate_with(storage::replace_file)
     }
 
     fn activate_with(

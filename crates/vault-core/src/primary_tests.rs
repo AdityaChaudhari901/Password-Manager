@@ -8,6 +8,60 @@ use crate::{
 const SAMPLE: &[u8] = b"public synthetic onboarding fixture";
 
 #[test]
+fn desktop_settings_survive_restart_and_reject_revoked_saves() {
+    use crate::{DesktopSettings, DesktopTheme};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("fixture");
+    let open =
+        || PrimaryVault::open(ProtectedVaultDirectory::open_or_create(&root).unwrap()).unwrap();
+    let owner = open();
+    let default = owner.settings().unwrap();
+    assert_eq!(default.theme, DesktopTheme::System);
+    assert_eq!(default.idle_minutes, 5);
+
+    let dark = DesktopSettings {
+        theme: DesktopTheme::Dark,
+        idle_minutes: 1,
+    };
+    owner.save_settings(owner.admission(), dark).unwrap();
+    owner.create(SAMPLE).unwrap();
+    let locked = owner.admission();
+    owner.unlock(SAMPLE, locked).unwrap();
+    assert!(matches!(
+        owner.save_settings(owner.admission(), default),
+        Err(SessionError::Locked)
+    ));
+    owner.lock();
+    assert!(matches!(
+        owner.save_settings(locked, default),
+        Err(SessionError::Locked)
+    ));
+    drop(owner);
+
+    let owner = open();
+    assert_eq!(owner.settings().unwrap(), dark);
+    assert!(matches!(
+        owner.save_settings(
+            owner.admission(),
+            DesktopSettings {
+                idle_minutes: 61,
+                ..dark
+            }
+        ),
+        Err(SessionError::Vault(VaultError::InvalidInput))
+    ));
+    owner.save_settings(owner.admission(), default).unwrap();
+    assert_eq!(owner.settings().unwrap(), default);
+    fs::write(root.join("settings.json"), vec![b' '; 1025]).unwrap();
+    assert_eq!(owner.settings(), Err(VaultError::InvalidInput));
+    fs::write(root.join("settings.json"), br#"["dark",60]"#).unwrap();
+    assert_eq!(owner.settings(), Err(VaultError::InvalidInput));
+    owner.save_settings(owner.admission(), dark).unwrap();
+    assert_eq!(owner.settings().unwrap(), dark);
+}
+
+#[test]
 fn first_run_restore_publishes_authenticated_vault_only_after_confirmation() {
     use crate::{RestoreArchive, Vault};
 

@@ -111,6 +111,14 @@ impl ProtectedVaultDirectory {
         }
         Ok(())
     }
+
+    pub(crate) fn open_inherited_file(&self, name: &str) -> Result<File, VaultError> {
+        self.revalidate_boundary()?;
+        let handle = managed_file(&self.path.join(name), false)?;
+        let permissions = inherited_permissions(&process_account()?, "ID")?;
+        check_file_permissions(&handle, &permissions)?;
+        Ok(handle)
+    }
 }
 
 pub(crate) fn open_restore_file(path: &Path) -> Result<File, VaultError> {
@@ -246,12 +254,16 @@ fn check_descendants(root: &Path, account: &str) -> Result<(), VaultError> {
                 directories.push((path, depth + 1));
             } else {
                 let handle = managed_file(&path, false)?;
-                if !file_permissions.contains(&SecurityDescriptor::read(&handle)?.inherited_sddl()?)
-                {
-                    return Err(VaultError::InvalidPath);
-                }
+                check_file_permissions(&handle, &file_permissions)?;
             }
         }
+    }
+    Ok(())
+}
+
+fn check_file_permissions(handle: &File, permitted: &[String]) -> Result<(), VaultError> {
+    if !permitted.contains(&SecurityDescriptor::read(handle)?.inherited_sddl()?) {
+        return Err(VaultError::InvalidPath);
     }
     Ok(())
 }

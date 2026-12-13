@@ -92,6 +92,12 @@ Use rusqlite 0.43.0 with `bundled-sqlcipher-vendored-openssl` in a test-only wor
 
 The locked archives include MIT licenses for rusqlite, libsqlite3-sys and openssl-sys, MIT or Apache-2.0 for the OpenSSL build wrapper and tempfile, and Apache-2.0 for OpenSSL itself. Zetetic's SQLCipher sources carry BSD-3-Clause terms that require retaining the attribution, conditions and disclaimer in source or accompanying binary materials. The sqlcipher-src archive also contains material for other build targets under separate terms. Review the actual linked components and notices before any distribution. [SQLCipher license](https://github.com/sqlcipher/sqlcipher/blob/master/LICENSE.md) · [OpenSSL license](https://openssl-library.org/source/license/)
 
+## M3.1 — Local desktop settings
+
+Store only the theme and the inactivity timeout in the protected application root's `settings.json`. The existing bundled main-document guard allows reads. Saving also requires a current admission from onboarding or the locked vault. Rust applies the saved timeout on successful unlock, within the reviewed 1–60-minute range. The default stays at five minutes, including when the file cannot be read. Windows session lock and suspend remain mandatory. Preferences stay outside the encrypted vault and its backup. The settings screen describes local storage. Clipboard copying and browser permission controls follow their existing review gates. [Desktop trust](DESKTOP_TRUST_REVIEW.md) · [Vault lifecycle](VAULT_LIFECYCLE_REVIEW.md)
+
+Use the already locked Serde and serde_json versions to read and write a bounded JSON object. Save via the existing same-volume publication with a flushed staged file. The preferences file contains no vault data. These dependencies already ship in the desktop graph and have MIT or Apache-2.0 licenses. [Serde](https://github.com/serde-rs/serde) · [serde_json](https://github.com/serde-rs/json)
+
 ## Dependency and license policy
 
 - For each new or upgraded dependency, record its purpose, upstream source, pinned version and license in the change review. Inspect transitive additions, enabled features, install/build scripts, native binaries and network behavior. Prefer an existing dependency or platform API when it meets the same requirements.

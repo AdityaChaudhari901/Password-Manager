@@ -18,6 +18,14 @@ body {
   margin: 0;
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
 .preview * {
   box-sizing: border-box;
 }
@@ -78,7 +86,8 @@ body {
 }
 
 .preview button,
-.preview input {
+.preview input,
+.preview select {
   min-height: 2.75rem;
   border: 1px solid var(--line);
   border-radius: 0.45rem;
@@ -86,6 +95,46 @@ body {
   color: var(--text);
   font: inherit;
   padding: 0.5rem 0.75rem;
+}
+
+.sample-vault-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.sample-settings fieldset {
+  display: grid;
+  justify-items: start;
+  gap: 0.9rem;
+  min-inline-size: 0;
+  margin: 1.5rem 0 0;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+}
+
+.sample-settings legend {
+  padding-inline: 0.35rem;
+  font-weight: 600;
+}
+
+.sample-settings label {
+  display: grid;
+  gap: 0.35rem;
+  max-inline-size: 100%;
+}
+
+.sample-settings input {
+  inline-size: 7rem;
+  max-inline-size: 100%;
+}
+
+.sample-settings fieldset p,
+.sample-settings [role="status"]:empty {
+  margin: 0;
 }
 
 .preview button {
