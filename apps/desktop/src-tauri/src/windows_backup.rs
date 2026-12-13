@@ -9,20 +9,27 @@ use windows::{
             COINIT_APARTMENTTHREADED,
         },
         UI::Shell::{
-            FileOpenDialog, IFileOpenDialog, FOS_DONTADDTORECENT, FOS_FORCEFILESYSTEM,
-            FOS_NOCHANGEDIR, FOS_NODEREFERENCELINKS, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
-            SIGDN_FILESYSPATH,
+            FileOpenDialog, IFileOpenDialog, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST,
+            FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_NODEREFERENCELINKS, FOS_PATHMUSTEXIST,
+            FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
         },
     },
 };
 
-pub fn choose_folder(parent: HWND) -> windows::core::Result<Option<PathBuf>> {
-    choose_folder_with(parent, |_| Ok(()))
+#[derive(Clone, Copy)]
+pub enum ArchivePicker {
+    BackupFolder,
+    RestoreFile,
 }
 
-fn choose_folder_with<T>(
+pub fn choose_archive(parent: HWND, kind: ArchivePicker) -> windows::core::Result<Option<PathBuf>> {
+    choose_archive_with(parent, kind, |_| Ok(()))
+}
+
+fn choose_archive_with(
     parent: HWND,
-    configure: impl FnOnce(&IFileOpenDialog) -> windows::core::Result<T>,
+    kind: ArchivePicker,
+    configure: impl FnOnce(&IFileOpenDialog) -> windows::core::Result<()>,
 ) -> windows::core::Result<Option<PathBuf>> {
     // SAFETY: called on the window thread. These COM objects stay in this apartment,
     // and a successful initialization is balanced after the dialog has been dropped.
@@ -32,17 +39,28 @@ fn choose_folder_with<T>(
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         let options = dialog.GetOptions()?;
+        let mode = match kind {
+            ArchivePicker::BackupFolder => FOS_PICKFOLDERS,
+            ArchivePicker::RestoreFile => FOS_FILEMUSTEXIST,
+        };
         dialog.SetOptions(
             options
-                | FOS_PICKFOLDERS
+                | mode
                 | FOS_FORCEFILESYSTEM
                 | FOS_PATHMUSTEXIST
                 | FOS_NODEREFERENCELINKS
                 | FOS_DONTADDTORECENT
                 | FOS_NOCHANGEDIR,
         )?;
-        dialog.SetTitle(w!("Choose a folder for the encrypted sample backup"))?;
-        let _configuration = configure(&dialog)?;
+        match kind {
+            ArchivePicker::BackupFolder => {
+                dialog.SetTitle(w!("Choose a folder for the encrypted sample backup"))?
+            }
+            ArchivePicker::RestoreFile => {
+                dialog.SetTitle(w!("Choose an encrypted sample backup (.pmbk)"))?;
+            }
+        }
+        configure(&dialog)?;
         if let Err(error) = dialog.Show(Some(parent)) {
             return if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
                 Ok(None)
@@ -82,8 +100,16 @@ impl Drop for ShellPath {
 pub fn cancel_fixture_dialog(
     parent: HWND,
     folder: &std::path::Path,
+    kind: ArchivePicker,
 ) -> windows::core::Result<Option<PathBuf>> {
-    use std::cell::RefCell;
+    use std::{
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+        thread,
+        time::{Duration, Instant},
+    };
     use windows::{
         core::HSTRING,
         Win32::{
@@ -91,50 +117,87 @@ pub fn cancel_fixture_dialog(
             UI::Shell::{IShellItem, SHCreateItemFromParsingName},
         },
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+    use windows_sys::Win32::{
+        Foundation::{HWND as RawWindow, LPARAM},
+        System::Threading::GetCurrentThreadId,
+        UI::WindowsAndMessaging::{
+            EnumThreadWindows, GetWindow, GetWindowTextW, IsWindowVisible, PostMessageW, GW_OWNER,
+            WM_CLOSE,
+        },
+    };
 
-    thread_local! {
-        static DIALOG: RefCell<Option<IFileOpenDialog>> = const { RefCell::new(None) };
+    struct FixtureWindow {
+        owner: usize,
+        title: &'static str,
+        cancelled: bool,
     }
 
-    struct FixtureTimer(usize);
-
-    impl Drop for FixtureTimer {
-        fn drop(&mut self) {
-            // SAFETY: this fixture owns the thread timer and runs on its creating thread.
-            unsafe { KillTimer(std::ptr::null_mut(), self.0) };
-            DIALOG.with_borrow_mut(|dialog| {
-                dialog.take();
-            });
+    unsafe extern "system" fn cancel(window: RawWindow, context: LPARAM) -> i32 {
+        // SAFETY: EnumThreadWindows invokes this callback synchronously with this fixture context.
+        let fixture = unsafe { &mut *(context as *mut FixtureWindow) };
+        let mut title = [0u16; 96];
+        // SAFETY: window belongs to the fixture event thread being enumerated, and title is writable.
+        unsafe {
+            if GetWindow(window, GW_OWNER) as usize != fixture.owner || IsWindowVisible(window) == 0
+            {
+                return 1;
+            }
+            let count = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32) as usize;
+            if !title[..count]
+                .iter()
+                .copied()
+                .eq(fixture.title.encode_utf16())
+            {
+                return 1;
+            }
+            fixture.cancelled = PostMessageW(window, WM_CLOSE, 0, 0) != 0;
         }
+        i32::from(!fixture.cancelled)
     }
 
-    unsafe extern "system" fn cancel(
-        _window: windows_sys::Win32::Foundation::HWND,
-        _message: u32,
-        id: usize,
-        _time: u32,
-    ) {
-        // SAFETY: the test timer fires on the apartment that owns this specific dialog.
-        unsafe { KillTimer(std::ptr::null_mut(), id) };
-        let dialog = DIALOG.with_borrow_mut(Option::take);
-        if let Some(dialog) = dialog {
-            let _ = unsafe { dialog.Close(HRESULT::from_win32(ERROR_CANCELLED.0)) };
+    // SAFETY: this call queries the fixture event thread's own identifier.
+    let apartment = unsafe { GetCurrentThreadId() };
+    let owner = parent.0 as usize;
+    let title = match kind {
+        ArchivePicker::BackupFolder => "Choose a folder for the encrypted sample backup",
+        ArchivePicker::RestoreFile => "Choose an encrypted sample backup (.pmbk)",
+    };
+    let closed = Arc::new(AtomicBool::new(false));
+    let finished = Arc::clone(&closed);
+    let helper = thread::spawn(move || {
+        let mut fixture = FixtureWindow {
+            owner,
+            title,
+            cancelled: false,
+        };
+        let end = Instant::now() + Duration::from_secs(15);
+        while !finished.load(Ordering::Acquire) && Instant::now() < end {
+            // SAFETY: the context lives until this synchronous enumeration returns.
+            unsafe {
+                EnumThreadWindows(
+                    apartment,
+                    Some(cancel),
+                    &mut fixture as *mut FixtureWindow as LPARAM,
+                )
+            };
+            if fixture.cancelled {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(100));
         }
-    }
-
-    choose_folder_with(parent, |dialog| {
+        false
+    });
+    let result = choose_archive_with(parent, kind, |dialog| {
         // SAFETY: the picker initialized COM on this thread and folder is a disposable fixture.
         unsafe {
             let path = HSTRING::from(folder.as_os_str());
             let item: IShellItem = SHCreateItemFromParsingName(&path, None)?;
-            dialog.SetFolder(&item)?;
-            let id = SetTimer(std::ptr::null_mut(), 0, 300, Some(cancel));
-            if id == 0 {
-                return Err(windows::core::Error::from_hresult(E_FAIL));
-            }
-            DIALOG.with_borrow_mut(|slot| *slot = Some(dialog.clone()));
-            Ok(FixtureTimer(id))
+            dialog.SetFolder(&item)
         }
-    })
+    });
+    closed.store(true, Ordering::Release);
+    if !helper.join().unwrap_or(false) && matches!(result, Ok(None)) {
+        return Err(windows::core::Error::from_hresult(E_FAIL));
+    }
+    result
 }

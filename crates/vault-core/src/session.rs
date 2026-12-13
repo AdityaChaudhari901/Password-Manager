@@ -7,7 +7,8 @@ use std::{
 };
 
 use crate::{
-    CredentialInput, CredentialMetadata, Uuid, Vault, VaultError, rewrap, storage::VaultFiles,
+    CredentialInput, CredentialMetadata, RestoreArchive, RestoreSummary, Uuid, Vault, VaultError,
+    VerifiedRestore, backup, new_vault_id, rewrap, storage::VaultFiles,
 };
 
 const MINIMUM_IDLE: Duration = Duration::from_secs(60);
@@ -18,6 +19,11 @@ const MAXIMUM_IDLE: Duration = Duration::from_secs(3600);
 pub enum SessionStatus {
     Locked,
     Unlocked,
+}
+
+pub struct RestorePreview {
+    pub token: Uuid,
+    pub summary: RestoreSummary,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,6 +79,7 @@ struct State {
     stopped: bool,
     failures: u32,
     retry_at: Option<Instant>,
+    restore: Option<(Uuid, VerifiedRestore)>,
 }
 
 impl State {
@@ -80,11 +87,19 @@ impl State {
         self.generation = self.generation.wrapping_add(1);
         self.deadline = None;
         self.vault = None;
+        self.restore = None;
     }
 
     fn expire(&mut self, now: Instant) {
         if self.deadline.is_some_and(|deadline| now >= deadline) {
             self.revoke();
+        }
+        if self
+            .restore
+            .as_ref()
+            .is_some_and(|(_, stage)| now >= stage.expires_at())
+        {
+            self.restore = None;
         }
     }
 
@@ -130,7 +145,10 @@ impl Shared {
             }
             let now = (self.now)();
             state.expire(now);
-            state = match state.deadline {
+            let next_deadline = state
+                .deadline
+                .or_else(|| state.restore.as_ref().map(|(_, stage)| stage.expires_at()));
+            state = match next_deadline {
                 Some(deadline) => {
                     self.changed
                         .wait_timeout(state, deadline - now)
@@ -228,6 +246,7 @@ impl VaultSession {
                 return Err(SessionError::AlreadyUnlocked);
             }
             state.check_delay(now)?;
+            state.restore = None;
             state.busy = true;
             state.generation
         };
@@ -358,6 +377,89 @@ impl VaultSession {
         source: &std::path::Path,
         passphrase: &[u8],
     ) -> Result<crate::VerifiedRestore, SessionError> {
+        self.stage_restore_with(
+            |_| true,
+            |binding| backup::stage(&self.root, Some(self.id), source, passphrase, Some(binding)),
+            |_, stage| stage,
+        )
+    }
+
+    pub(crate) fn preview_restore(
+        &self,
+        admitted: impl FnOnce(u64) -> bool,
+        source: RestoreArchive,
+        passphrase: &[u8],
+    ) -> Result<RestorePreview, SessionError> {
+        let token = new_vault_id()?;
+        self.stage_restore_with(
+            admitted,
+            |binding| backup::stage_selected(&self.root, self.id, source, passphrase, binding),
+            |state, stage| {
+                let summary = stage.summary();
+                state.restore = Some((token, stage));
+                self.shared.changed.notify_one();
+                RestorePreview { token, summary }
+            },
+        )
+    }
+
+    pub(crate) fn take_restore(
+        &self,
+        admitted: impl FnOnce(u64) -> bool,
+        token: Uuid,
+    ) -> Result<VerifiedRestore, SessionError> {
+        let mut state = self.shared.state();
+        state.expire((self.shared.now)());
+        if state.deadline.is_some()
+            || !admitted(state.generation)
+            || state
+                .restore
+                .as_ref()
+                .is_none_or(|(current, _)| *current != token)
+        {
+            return Err(VaultError::RestoreExpired.into());
+        }
+        let (_, stage) = state.restore.take().ok_or(VaultError::RestoreExpired)?;
+        self.shared.changed.notify_one();
+        Ok(stage)
+    }
+
+    pub(crate) fn clear_restore(
+        &self,
+        admitted: impl FnOnce(u64) -> bool,
+    ) -> Result<(), SessionError> {
+        let mut state = self.shared.state();
+        state.expire((self.shared.now)());
+        if state.deadline.is_some() || !admitted(state.generation) {
+            return Err(SessionError::Locked);
+        }
+        state.restore = None;
+        self.shared.changed.notify_one();
+        Ok(())
+    }
+
+    pub(crate) fn with_restore_preview<T>(
+        &self,
+        admitted: impl FnOnce(u64) -> bool,
+        token: Uuid,
+        publish: impl FnOnce(Duration) -> T,
+    ) -> Option<T> {
+        let mut state = self.shared.state();
+        let now = (self.shared.now)();
+        state.expire(now);
+        let (current, stage) = state.restore.as_ref()?;
+        if state.deadline.is_some() || !admitted(state.generation) || *current != token {
+            return None;
+        }
+        Some(publish(stage.expires_at().saturating_duration_since(now)))
+    }
+
+    fn stage_restore_with<T>(
+        &self,
+        admitted: impl FnOnce(u64) -> bool,
+        verify: impl FnOnce(RestoreBinding) -> Result<VerifiedRestore, VaultError>,
+        finish: impl FnOnce(&mut State, VerifiedRestore) -> T,
+    ) -> Result<T, SessionError> {
         let generation = {
             let mut state = self.shared.state();
             state.expire((self.shared.now)());
@@ -367,6 +469,10 @@ impl VaultSession {
             if state.deadline.is_some() {
                 return Err(SessionError::AlreadyUnlocked);
             }
+            if !admitted(state.generation) {
+                return Err(SessionError::Locked);
+            }
+            state.restore = None;
             state.busy = true;
             state.generation
         };
@@ -374,15 +480,14 @@ impl VaultSession {
             shared: Arc::clone(&self.shared),
             generation,
         };
-        let staged =
-            crate::backup::stage(&self.root, Some(self.id), source, passphrase, Some(binding));
+        let staged = verify(binding);
         let mut state = self.shared.state();
         state.busy = false;
         if state.generation != generation {
             drop(staged);
             return Err(SessionError::Locked);
         }
-        Ok(staged?)
+        Ok(finish(&mut state, staged?))
     }
 
     fn change_with(

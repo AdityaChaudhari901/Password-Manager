@@ -11,8 +11,8 @@ use std::{
 
 use crate::{
     CredentialDetails, CredentialFields, CredentialInput, CredentialMetadata,
-    ProtectedVaultDirectory, SessionError, SessionStatus, SystemEvent, Uuid, Vault, VaultError,
-    VaultSession, backup, new_vault_id, storage,
+    ProtectedVaultDirectory, RestoreArchive, RestorePreview, SessionError, SessionStatus,
+    SystemEvent, Uuid, Vault, VaultError, VaultSession, backup, new_vault_id, storage,
 };
 
 const SUSPENDED: u64 = 1;
@@ -267,6 +267,72 @@ impl PrimaryVault {
             })
             .ok_or(VaultError::AdmissionRevoked)?
         })?;
+        Ok(())
+    }
+
+    pub fn preview_restore(
+        &self,
+        admission: UnlockAdmission,
+        source: RestoreArchive,
+        passphrase: &[u8],
+    ) -> Result<RestorePreview, SessionError> {
+        let _operation = self.operation()?;
+        let session = self.session.get().ok_or(SessionError::Locked)?;
+        self.root.revalidate()?;
+        session.preview_restore(
+            |generation| self.current_record_admission(admission, generation),
+            source,
+            passphrase,
+        )
+    }
+
+    pub fn begin_restore_picker(&self, admission: UnlockAdmission) -> Result<(), SessionError> {
+        let _operation = self.operation()?;
+        let session = self.session.get().ok_or(SessionError::Locked)?;
+        session.clear_restore(|generation| self.current_record_admission(admission, generation))
+    }
+
+    /// Submit a preview only while its specific verified stage is still held by Rust.
+    pub fn with_restore_preview<T>(
+        &self,
+        admission: UnlockAdmission,
+        token: Uuid,
+        publish: impl FnOnce(std::time::Duration) -> T,
+    ) -> Option<T> {
+        self.session.get()?.with_restore_preview(
+            |generation| self.current_record_admission(admission, generation),
+            token,
+            publish,
+        )
+    }
+
+    pub fn confirm_restore(
+        &self,
+        admission: UnlockAdmission,
+        token: Uuid,
+    ) -> Result<(), SessionError> {
+        let _operation = self.operation()?;
+        let session = self.session.get().ok_or(VaultError::RestoreExpired)?;
+        self.root.revalidate()?;
+        let stage = session.take_restore(
+            |generation| self.current_record_admission(admission, generation),
+            token,
+        )?;
+        stage.activate()?;
+        Ok(())
+    }
+
+    pub fn cancel_restore(
+        &self,
+        admission: UnlockAdmission,
+        token: Uuid,
+    ) -> Result<(), SessionError> {
+        let _operation = self.operation()?;
+        let session = self.session.get().ok_or(VaultError::RestoreExpired)?;
+        drop(session.take_restore(
+            |generation| self.current_record_admission(admission, generation),
+            token,
+        )?);
         Ok(())
     }
 

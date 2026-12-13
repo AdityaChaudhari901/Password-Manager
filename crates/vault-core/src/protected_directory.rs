@@ -59,73 +59,14 @@ impl ProtectedVaultDirectory {
         path: &Path,
         excluded: Option<&Path>,
     ) -> Result<Self, VaultError> {
-        validate_disk_path(path)?;
-        if path.components().any(|component| match component {
-            Component::Normal(part) => part
-                .to_str()
-                .is_none_or(|part| part.contains(':') || part.ends_with(['.', ' '])),
-            _ => false,
-        }) {
-            return Err(VaultError::InvalidPath);
-        }
-        let drive_root: PathBuf = path.components().take(2).collect();
-        let relative = path
-            .strip_prefix(&drive_root)
-            .map_err(|_| VaultError::InvalidPath)?;
-        let parent_parts = relative.parent().ok_or(VaultError::InvalidPath)?;
-        let name = relative.file_name().ok_or(VaultError::InvalidPath)?;
-        let drive_handle = pin_directory(&drive_root, 0, FILE_SHARE_READ)?;
-        let mut qualified = volume_path(&drive_handle)?;
-        validate_disk_path(&qualified)?;
-        // A drive alias that resolves to a subdirectory is not a volume root.
-        if !matches!(qualified.components().next(), Some(Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::Verbatim(volume) if is_volume_guid(volume)))
-            || qualified.components().count() != 2
-        {
-            return Err(VaultError::InvalidPath);
-        }
-        let drive = windows_path(&qualified)?;
-        // SAFETY: drive is the NUL-terminated volume GUID root obtained from drive_handle.
-        if unsafe { GetDriveTypeW(drive.as_ptr()) } != DRIVE_FIXED {
-            return Err(VaultError::InvalidPath);
-        }
-        let mut directories = vec![drive_handle];
-        for component in parent_parts.components() {
-            qualified.push(component.as_os_str());
-            let directory = pin_directory(&qualified, 0, FILE_SHARE_READ)?;
-            if volume_path(&directory)? != qualified {
-                return Err(VaultError::InvalidPath);
-            }
-            directories.push(directory);
-        }
-        let parent = directories.last().ok_or(VaultError::InvalidPath)?;
-        let mut flags = 0;
-        // SAFETY: parent is open, flags is writable, and the other outputs are optional.
-        if unsafe {
-            GetVolumeInformationByHandleW(
-                parent.as_raw_handle(),
-                null_mut(),
-                0,
-                null_mut(),
-                null_mut(),
-                &mut flags,
-                null_mut(),
-                0,
-            )
-        } == 0
-            || flags & FILE_PERSISTENT_ACLS == 0
-        {
-            return Err(VaultError::InvalidPath);
-        }
-
-        let account = process_account()?;
-        let permissions = private_permissions(&account)?;
-        qualified.push(name);
+        let (qualified, mut directories) = pin_parent_chain(path)?;
         if excluded
             .is_some_and(|source| qualified.starts_with(source) || source.starts_with(&qualified))
         {
             return Err(VaultError::InvalidPath);
         }
+        let account = process_account()?;
+        let permissions = private_permissions(&account)?;
         // Publication needs write sharing on its private destination parent.
         let open_root =
             || pin_directory(&qualified, READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE);
@@ -170,6 +111,79 @@ impl ProtectedVaultDirectory {
         }
         Ok(())
     }
+}
+
+pub(crate) fn open_restore_file(path: &Path) -> Result<File, VaultError> {
+    let (qualified, _parents) = pin_parent_chain(path)?;
+    let file = crate::storage::selected_archive(&qualified)?;
+    if volume_path(&file)? != qualified {
+        return Err(VaultError::InvalidPath);
+    }
+    Ok(file)
+}
+
+fn pin_parent_chain(path: &Path) -> Result<(PathBuf, Vec<File>), VaultError> {
+    validate_disk_path(path)?;
+    if path.components().any(|component| match component {
+        Component::Normal(part) => part
+            .to_str()
+            .is_none_or(|part| part.contains(':') || part.ends_with(['.', ' '])),
+        _ => false,
+    }) {
+        return Err(VaultError::InvalidPath);
+    }
+    let drive_root: PathBuf = path.components().take(2).collect();
+    let relative = path
+        .strip_prefix(&drive_root)
+        .map_err(|_| VaultError::InvalidPath)?;
+    let parent_parts = relative.parent().ok_or(VaultError::InvalidPath)?;
+    let name = relative.file_name().ok_or(VaultError::InvalidPath)?;
+    let drive_handle = pin_directory(&drive_root, 0, FILE_SHARE_READ)?;
+    let mut qualified = volume_path(&drive_handle)?;
+    validate_disk_path(&qualified)?;
+    // A drive alias that resolves to a subdirectory is not a volume root.
+    if !matches!(qualified.components().next(), Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Verbatim(volume) if is_volume_guid(volume)))
+        || qualified.components().count() != 2
+    {
+        return Err(VaultError::InvalidPath);
+    }
+    let drive = windows_path(&qualified)?;
+    // SAFETY: drive is the NUL-terminated volume GUID root obtained from drive_handle.
+    if unsafe { GetDriveTypeW(drive.as_ptr()) } != DRIVE_FIXED {
+        return Err(VaultError::InvalidPath);
+    }
+    let mut directories = vec![drive_handle];
+    for component in parent_parts.components() {
+        qualified.push(component.as_os_str());
+        let directory = pin_directory(&qualified, 0, FILE_SHARE_READ)?;
+        if volume_path(&directory)? != qualified {
+            return Err(VaultError::InvalidPath);
+        }
+        directories.push(directory);
+    }
+    let parent = directories.last().ok_or(VaultError::InvalidPath)?;
+    let mut flags = 0;
+    // SAFETY: parent is open, flags is writable, and the other outputs are optional.
+    if unsafe {
+        GetVolumeInformationByHandleW(
+            parent.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            &mut flags,
+            null_mut(),
+            0,
+        )
+    } == 0
+        || flags & FILE_PERSISTENT_ACLS == 0
+    {
+        return Err(VaultError::InvalidPath);
+    }
+
+    qualified.push(name);
+    Ok((qualified, directories))
 }
 
 fn private_permissions(account: &str) -> Result<SecurityDescriptor, VaultError> {

@@ -128,6 +128,10 @@ pub(crate) fn managed_file(path: &Path, write: bool) -> Result<File, VaultError>
     )
 }
 
+pub(crate) fn selected_archive(path: &Path) -> Result<File, VaultError> {
+    open_managed_file(path, false, FILE_SHARE_READ)
+}
+
 fn open_managed_file(path: &Path, write: bool, share: u32) -> Result<File, VaultError> {
     let file = OpenOptions::new()
         .read(true)

@@ -521,3 +521,25 @@ The focused test initially exited 101 because the backup owner method was missin
 The Impeccable context engine was unavailable. The UI uses the project’s design guidance and the local hardening references. Physical Windows lock and suspend and independent security review remain open. The desktop backs up a closed synthetic vault and returns only status to the renderer.
 
 **Next task — Continue M3.1.** Connect the existing verified restore staging and explicit confirmation to the trusted desktop UI with synthetic archives. Settings follow within M3.1.
+
+## M3.1 — Restore an existing synthetic desktop vault
+
+**Status** — Verified on Windows x64, 2026-12-13. This closes the existing-vault restore slice of M3.1.
+
+The locked Windows sample vault can review and restore a matching encrypted `.pmbk` backup. The native picker opens one local archive read-only before background verification. The renderer displays the authenticated date, vault ID and login count, with a separate confirmation action. Rust retains the prior encrypted generation on activation. The vault stays locked after restore. [Restore decision](DECISIONS.md#m31--restore-into-the-locked-sample-vault)
+
+The test-first check exited 101 before the restore owner methods existed. The first focused implementation test passed. Review identified preview delivery after stage expiry and a superseding picker that could leave an older token live. Rust now checks the exact stage at reply submission, reports the remaining review lifetime and invalidates the older token when accepting a new picker request. The optional Windows Shell file filter failed to compile with `E0583` because the local cache lacked its `Common` module. The implementation uses the existing Windows features and validates the `.pmbk` extension in Rust.
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test -p desktop --features custom-protocol --offline --locked -- --include-ignored --nocapture` | Exit 0 with eight passed. The bundled WebView2 fixture opened and cancelled the real Windows file dialog, then supplied disposable archive paths for malformed-file denial, preview, cancel and explicit confirmation. It rejected a superseded token and a token revoked by injected Windows lock, moved focus to the review heading, and recovered the backed-up login after unlocking. |
+| `cargo test --workspace --offline --locked` | Exit 0, 80 passed and one child writer fixture listed as ignored. The restore tests verified that a pinned input could not be renamed, changing the source path after preview left the confirmed stage intact, and the previous vault database was retained byte for byte. Native expiry released the selection lease. Revocation after confirmation took the stage still prevented the generation switch. |
+| `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --offline --locked -- -D warnings` | Both exited 0 after removing the optional filter. |
+| `pnpm lint`, `pnpm typecheck`, `pnpm test`, and `node tests/e2e/desktop-preview.mjs` | All exited 0. JavaScript passed 26 tests. Disposable Edge confirmed the loopback preview remains isolated from the bundled app. |
+| `pnpm build` and a production web asset scan | Exit 0 with the Windows executable and Chrome MV3 assets. The eight preview and Rust fixture markers were absent from the web bundle. OpenSSL emitted its existing `LNK4099` debug-symbol warnings. |
+
+The bundled retries exposed an intermittent stall in timed native dialog cancellation and a click with a stale renderer ticket immediately after injected Windows lock and unlock. The fixture now closes only its own visible picker and retries with a separate explicit click after the renderer refreshes. The app rejects the stale ticket on the first click.
+
+The Impeccable context engine was unavailable. The restore screen uses the project's design guidance and the skill's local hardening references. Physical Windows lock and suspend, separate visual checks across themes and zoom, and independent security review remain open.
+
+**Next task — Continue M3.1.** Add restore from an encrypted sample archive to first-run onboarding. Settings follow within M3.1.

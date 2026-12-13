@@ -78,6 +78,10 @@ Offer backup from the locked sample vault. Use the Windows Common Item Dialog to
 
 Declare the existing `windows` 0.62.2 package directly for its COM and Shell bindings. The resolved version and transitive packages remain the same. The package is available under MIT or Apache-2.0. [Package metadata](https://docs.rs/crate/windows/0.62.2/source/Cargo.toml)
 
+## M3.1 — Restore into the locked sample vault
+
+Open one local `.pmbk` file through the Windows picker. Pin and open it read-only before background verification. Stage ciphertext with the existing reader and compare the archive vault ID against the selected vault ID. Rust owns one verified stage and issues one opaque confirmation token for the current locked admission. The webview sees the token, authenticated date, vault ID, login count and remaining review time. Preview expires after five minutes and clears on cancellation, session revocation or acceptance of another file-selection request. Explicit confirmation consumes the stage and atomically switches the encrypted generation while retaining the previous generation. The sample app uses the built-in fixture passphrase for this existing-vault flow. [Recovery contract](BACKUP_RESTORE_REVIEW.md) · [Desktop trust contract](DESKTOP_TRUST_REVIEW.md) · [Windows file sharing and reparse flags](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
+
 ## M0.4 — Windows SQLCipher build trial
 
 Use rusqlite 0.43.0 with `bundled-sqlcipher-vendored-openssl` in a test-only workspace member. This lets Cargo pin the SQLCipher sources and OpenSSL together and avoids a separately provisioned SQLCipher or OpenSSL installation. The Windows build uses the MSVC toolset and Perl. The desktop and extension do not depend on the test crate. [rusqlite build options](https://docs.rs/crate/rusqlite/0.43.0/source/README.md)

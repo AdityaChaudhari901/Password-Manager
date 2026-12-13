@@ -8,6 +8,88 @@ use crate::{
 const SAMPLE: &[u8] = b"public synthetic onboarding fixture";
 
 #[test]
+fn restore_preview_is_revocable_and_commits_only_the_confirmed_stage() {
+    use crate::CredentialFields;
+    let temp = tempfile::tempdir().unwrap();
+    let root = ProtectedVaultDirectory::open_or_create(&temp.path().join("source")).unwrap();
+    let owner = PrimaryVault::open(root).unwrap();
+    owner.create(SAMPLE).unwrap();
+    owner.unlock(SAMPLE, owner.admission()).unwrap();
+    let fields = |title| CredentialFields {
+        title,
+        username: "fixture",
+        favorite: false,
+        origins: &[],
+    };
+    let id = owner
+        .add_record(owner.admission(), fields("Backed up"), b"sample-only")
+        .unwrap();
+    owner.lock();
+    let destination = owner
+        .prepare_backup_destination(owner.admission(), temp.path())
+        .unwrap();
+    let filename = std::ffi::OsStr::new("sample.pmbk");
+    owner
+        .backup_sample(owner.admission(), SAMPLE, &destination, filename)
+        .unwrap();
+    let path = destination.path().join(filename);
+    owner.unlock(SAMPLE, owner.admission()).unwrap();
+    owner
+        .edit_record(owner.admission(), id, 1, fields("Later edit"))
+        .unwrap();
+    owner.lock();
+    let admission = owner.admission();
+    let input = crate::RestoreArchive::open(&path).unwrap();
+    let moved = path.with_file_name("moved.pmbk");
+    assert!(fs::rename(&path, &moved).is_err());
+    let stale = owner.preview_restore(admission, input, SAMPLE).unwrap();
+    assert_eq!(stale.summary.credentials, 1);
+    owner.lock();
+    assert!(matches!(
+        owner.confirm_restore(admission, stale.token),
+        Err(SessionError::Vault(VaultError::RestoreExpired))
+    ));
+    let admission = owner.admission();
+    let current = owner
+        .preview_restore(
+            admission,
+            crate::RestoreArchive::open(&path).unwrap(),
+            SAMPLE,
+        )
+        .unwrap();
+    assert!(matches!(
+        owner.confirm_restore(admission, stale.token),
+        Err(SessionError::Vault(VaultError::RestoreExpired))
+    ));
+    let previous = temp
+        .path()
+        .join("source")
+        .join("primary")
+        .join(current.summary.vault_id.to_string())
+        .join("vault.db");
+    let preserved = fs::read(&previous).unwrap();
+    fs::rename(&path, &moved).unwrap();
+    fs::write(&path, b"invalid replacement fixture").unwrap();
+    owner.confirm_restore(admission, current.token).unwrap();
+    assert!(preserved == fs::read(previous).unwrap());
+    assert!(matches!(
+        owner.confirm_restore(admission, current.token),
+        Err(SessionError::Vault(VaultError::RestoreExpired))
+    ));
+    assert_eq!(owner.status(), PrimaryVaultStatus::Locked);
+    owner.unlock(SAMPLE, owner.admission()).unwrap();
+    assert_eq!(
+        owner
+            .record(owner.admission(), id)
+            .unwrap()
+            .unwrap()
+            .metadata
+            .title,
+        "Backed up"
+    );
+}
+
+#[test]
 fn primary_backup_requires_current_locked_admission_and_keeps_existing_file() {
     let temp = tempfile::tempdir().unwrap();
     let root = ProtectedVaultDirectory::open_or_create(&temp.path().join("source")).unwrap();

@@ -16,7 +16,7 @@ mod storage;
 
 use std::{fmt, fs::File, path::Path};
 
-pub use backup::{RestoreSummary, VerifiedRestore, create_backup, stage_restore};
+pub use backup::{RestoreArchive, RestoreSummary, VerifiedRestore, create_backup, stage_restore};
 pub use credentials::{CredentialDetails, CredentialFields, CredentialInput, CredentialMetadata};
 use password_manager_crypto_core::{
     CryptoError, DatabaseKey, generate_database_key, unwrap_key, wrap_key,
@@ -24,7 +24,7 @@ use password_manager_crypto_core::{
 pub use primary::{PrimaryVault, PrimaryVaultStatus, UnlockAdmission};
 pub use protected_directory::ProtectedVaultDirectory;
 use rusqlite::{Connection, OpenFlags};
-pub use session::{SessionError, SessionStatus, SystemEvent, VaultSession};
+pub use session::{RestorePreview, SessionError, SessionStatus, SystemEvent, VaultSession};
 pub use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

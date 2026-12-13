@@ -88,6 +88,64 @@ fn advance(session: &VaultSession, clock: &AtomicU64, seconds: u64) {
 }
 
 #[test]
+fn preview_timer_drops_the_stage_and_releases_selection() {
+    let (directory, session) = fixture();
+    drop(session);
+    let target = directory.path().join("expiry.pmbk");
+    crate::create_backup(directory.path(), ID, OLD, &target).unwrap();
+    let (session, clock) = clocked(&directory, DEFAULT_IDLE);
+    let preview = session
+        .preview_restore(|_| true, crate::RestoreArchive::open(&target).unwrap(), OLD)
+        .unwrap();
+    assert!(matches!(
+        crate::backup::selection_lock(directory.path(), ID),
+        Err(VaultError::Busy)
+    ));
+    let expires = session
+        .shared
+        .state()
+        .restore
+        .as_ref()
+        .unwrap()
+        .1
+        .expires_at();
+    let seconds = expires.duration_since((session.shared.now)()).as_secs() + 1;
+    advance(&session, &clock, seconds);
+
+    let start = Instant::now();
+    loop {
+        match crate::backup::selection_lock(directory.path(), ID) {
+            Ok(_) => break,
+            Err(VaultError::Busy) if start.elapsed() < Duration::from_secs(2) => {
+                thread::sleep(Duration::from_millis(5))
+            }
+            _ => panic!("restore expiry did not release the selection"),
+        }
+    }
+    assert!(matches!(
+        session.take_restore(|_| true, preview.token),
+        Err(SessionError::Vault(VaultError::RestoreExpired))
+    ));
+    assert_eq!(
+        session.with_restore_preview(|_| true, preview.token, |_| ()),
+        None
+    );
+
+    drop(session);
+    let session = VaultSession::new(directory.path().to_owned(), ID, None).unwrap();
+    let preview = session
+        .preview_restore(|_| true, crate::RestoreArchive::open(&target).unwrap(), OLD)
+        .unwrap();
+    let confirming = session.take_restore(|_| true, preview.token).unwrap();
+    session.system_event(SystemEvent::Suspend);
+    assert_eq!(confirming.activate(), Err(VaultError::RestoreExpired));
+    assert_eq!(
+        crate::backup::generation(directory.path(), ID).unwrap(),
+        None
+    );
+}
+
+#[test]
 fn idle_timer_closes_an_unused_vault_at_the_exact_deadline() {
     let (directory, session) = fixture();
     drop(session);

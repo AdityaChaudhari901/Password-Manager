@@ -116,7 +116,20 @@ pub(super) fn read(
     passphrase: &[u8],
 ) -> Result<StagedArchive, VaultError> {
     storage::validate_root(input.parent().ok_or(VaultError::InvalidPath)?)?;
-    let mut archive = storage::managed_file(input, false)?;
+    read_file(
+        root,
+        storage::managed_file(input, false)?,
+        selected,
+        passphrase,
+    )
+}
+
+pub(super) fn read_file(
+    root: &Path,
+    mut archive: File,
+    selected: Option<Uuid>,
+    passphrase: &[u8],
+) -> Result<StagedArchive, VaultError> {
     let mut raw = [0; HEADER_LEN];
     archive
         .read_exact(&mut raw)

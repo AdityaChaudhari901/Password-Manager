@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { invokeDesktop, type VaultAction } from './desktop-ipc';
+import {
+  invokeDesktop,
+  type RestoreAction,
+  type VaultAction,
+} from './desktop-ipc';
 import { SampleGenerator } from './sample-generator';
 import { SampleRecords } from './sample-records';
+import {
+  isRestorePreview,
+  type RestorePreview,
+  SampleRestore,
+} from './sample-restore';
 import './preview.css';
 
 type View = 'checking' | 'new' | 'locked' | 'unlocked' | 'unavailable';
@@ -51,12 +60,20 @@ const actions = {
 
 export function SampleVault() {
   const [view, setView] = useState<View>('checking');
-  const [pending, setPending] = useState<VaultAction>();
+  const [pending, setPending] = useState<VaultAction | RestoreAction>();
   const [error, setError] = useState('');
   const [backupStatus, setBackupStatus] = useState('');
+  const [restoreStatus, setRestoreStatus] = useState('');
+  const [restore, setRestore] = useState<{
+    admission: string;
+    preview: RestorePreview;
+  }>();
   const heading = useRef<HTMLHeadingElement>(null);
   const backupButton = useRef<HTMLButtonElement>(null);
   const restoreBackupFocus = useRef(false);
+  const restorePicker = useRef<HTMLButtonElement>(null);
+  const restoreReview = useRef<HTMLHeadingElement>(null);
+  const restoreActionFocus = useRef(false);
   const busy = useRef(false);
   const request = useRef(0);
   const admission = useRef<string | undefined>(undefined);
@@ -76,10 +93,16 @@ export function SampleVault() {
             result[0] === 'unlocked')
         ) {
           admission.current = result[1];
+          setRestore((current) =>
+            result[0] === 'locked' && current?.admission === result[1]
+              ? current
+              : undefined,
+          );
           setRecordTicket(result[0] === 'unlocked' ? result[1] : undefined);
           setView(result[0]);
         } else {
           admission.current = undefined;
+          setRestore(undefined);
           setRecordTicket(undefined);
           setView('unavailable');
         }
@@ -87,6 +110,7 @@ export function SampleVault() {
     } catch {
       if (request.current === version) {
         admission.current = undefined;
+        setRestore(undefined);
         setRecordTicket(undefined);
         setView('unavailable');
       }
@@ -115,6 +139,22 @@ export function SampleVault() {
     }
   }, [working]);
 
+  useEffect(() => {
+    if (!working && restoreActionFocus.current) {
+      restoreActionFocus.current = false;
+      (restoreReview.current ?? restorePicker.current)?.focus();
+    }
+  }, [working]);
+
+  useEffect(() => {
+    if (!restore) return;
+    const timer = window.setTimeout(() => {
+      setRestore(undefined);
+      setRestoreStatus('Restore review expired. Choose the backup again.');
+    }, restore.preview.expires_in_ms);
+    return () => window.clearTimeout(timer);
+  }, [restore]);
+
   const recordsRevoked = useCallback(() => {
     setRecordTicket(undefined);
     setView('locked');
@@ -126,13 +166,14 @@ export function SampleVault() {
   }, []);
 
   async function run(action: VaultAction) {
-    if (busy.current) return;
+    if (busy.current || restore) return;
     busy.current = true;
     request.current += 1;
     const backingUp = action === 'desktop_create_backup';
     setPending(action);
     setError('');
     setBackupStatus('');
+    setRestoreStatus('');
     try {
       const result = await invokeDesktop(
         action,
@@ -176,6 +217,58 @@ export function SampleVault() {
     }
   }
 
+  async function runRestore(action: RestoreAction) {
+    const ticket = admission.current;
+    if (busy.current || !ticket) return;
+    const reviewing = action === 'desktop_preview_restore';
+    if (!reviewing && restore?.admission !== ticket) return;
+    busy.current = true;
+    request.current += 1;
+    setPending(action);
+    setError('');
+    setBackupStatus('');
+    setRestoreStatus('');
+    try {
+      const result = await invokeDesktop(action, {
+        admission: ticket,
+        ...(reviewing ? {} : { payload: { token: restore?.preview.token } }),
+      });
+      if (reviewing && isRestorePreview(result)) {
+        setRestore({ admission: ticket, preview: result });
+      } else if (result === 'restored') {
+        setRestoreStatus(
+          'Sample vault restored. Unlock it to view the restored logins.',
+        );
+      } else if (result === 'cancelled') {
+        setRestoreStatus('Restore cancelled.');
+      } else {
+        setError('The restore could not finish. Try again.');
+      }
+    } catch (failure) {
+      if (
+        failure === 'RESTORE_EXPIRED' ||
+        failure === 'STALE' ||
+        failure === 'LOCKED'
+      ) {
+        setError(
+          'Restore review expired or was interrupted. Choose the backup again.',
+        );
+      } else if (reviewing) {
+        setError(
+          'Could not verify this file. Choose an encrypted .pmbk backup from this sample vault.',
+        );
+      } else {
+        setError('The restore could not finish. The sample vault is locked.');
+      }
+    } finally {
+      if (!reviewing) setRestore(undefined);
+      await refresh();
+      busy.current = false;
+      restoreActionFocus.current = true;
+      setPending(undefined);
+    }
+  }
+
   const screen = screens[view];
   const action =
     view === 'checking' || view === 'unavailable' ? undefined : actions[view];
@@ -197,7 +290,7 @@ export function SampleVault() {
           <button
             className="preview-primary"
             type="button"
-            disabled={working}
+            disabled={working || !!restore}
             onClick={() => void run(action.command)}
           >
             {pending === action.command ? action.pending : action.label}
@@ -216,7 +309,7 @@ export function SampleVault() {
             <button
               ref={backupButton}
               type="button"
-              disabled={working}
+              disabled={working || !!restore}
               onClick={() => void run('desktop_create_backup')}
             >
               {pending === 'desktop_create_backup'
@@ -227,6 +320,19 @@ export function SampleVault() {
               {backupStatus}
             </p>
           </section>
+        )}
+        {view === 'locked' && (
+          <SampleRestore
+            preview={restore?.preview}
+            pending={
+              pending === 'desktop_preview_restore' ? pending : undefined
+            }
+            working={working}
+            status={restoreStatus}
+            picker={restorePicker}
+            reviewHeading={restoreReview}
+            onAction={(action) => void runRestore(action)}
+          />
         )}
         {view === 'unlocked' && recordTicket && !working && (
           <div key={recordTicket}>

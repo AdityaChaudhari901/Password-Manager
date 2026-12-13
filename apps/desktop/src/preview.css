@@ -95,10 +95,28 @@ body {
 .sample-error {
   padding-block-start: 0;
 }
-.sample-backup {
+.sample-backup,
+.sample-restore {
   margin-block-start: 1.75rem;
   padding-block-start: 1.25rem;
   border-block-start: 1px solid var(--line);
+}
+.sample-restore > button {
+  margin-block-start: 0.75rem;
+}
+.sample-restore-review dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.25rem 1rem;
+}
+.sample-restore-review dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.sample-restore-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 .sample-backup-status:empty {
   margin: 0;

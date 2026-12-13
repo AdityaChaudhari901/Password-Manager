@@ -13,6 +13,9 @@
     "allow-desktop-get-record",
     "allow-desktop-save-record",
     "allow-desktop-generate-sample",
-    "allow-desktop-create-backup"
+    "allow-desktop-create-backup",
+    "allow-desktop-preview-restore",
+    "allow-desktop-confirm-restore",
+    "allow-desktop-cancel-restore"
   ]
 }

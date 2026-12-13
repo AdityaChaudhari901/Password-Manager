@@ -11,6 +11,9 @@ fn main() {
             "desktop_save_record",
             "desktop_generate_sample",
             "desktop_create_backup",
+            "desktop_preview_restore",
+            "desktop_confirm_restore",
+            "desktop_cancel_restore",
         ]),
     ))
     .expect("desktop command manifest could not be built");

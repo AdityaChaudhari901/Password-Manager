@@ -24,6 +24,22 @@ pub struct RestoreSummary {
     pub credentials: u64,
 }
 
+/// The read-only file opened for a native path selection.
+pub struct RestoreArchive(File);
+
+impl RestoreArchive {
+    pub fn open(path: &Path) -> Result<Self, VaultError> {
+        if !path
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.eq_ignore_ascii_case("pmbk"))
+        {
+            return Err(VaultError::InvalidPath);
+        }
+        Ok(Self(crate::protected_directory::open_restore_file(path)?))
+    }
+}
+
 /// The exact verified restore staged for a trusted caller's explicit confirmation.
 /// Dropping the value cancels the restore.
 pub struct VerifiedRestore {
@@ -41,6 +57,10 @@ pub struct VerifiedRestore {
 impl VerifiedRestore {
     pub fn summary(&self) -> RestoreSummary {
         self.summary
+    }
+
+    pub(crate) fn expires_at(&self) -> Instant {
+        self.expires_at
     }
 
     /// Activates this verified stage and leaves every previous generation in place.
@@ -207,6 +227,28 @@ pub(crate) fn stage(
 ) -> Result<VerifiedRestore, VaultError> {
     storage::validate_root(root)?;
     let staged = archive::read(root, input, selected, passphrase)?;
+    verify_stage(root, selected, staged, passphrase, binding)
+}
+
+pub(crate) fn stage_selected(
+    root: &Path,
+    selected: Uuid,
+    input: RestoreArchive,
+    passphrase: &[u8],
+    binding: RestoreBinding,
+) -> Result<VerifiedRestore, VaultError> {
+    storage::validate_root(root)?;
+    let staged = archive::read_file(root, input.0, Some(selected), passphrase)?;
+    verify_stage(root, Some(selected), staged, passphrase, Some(binding))
+}
+
+fn verify_stage(
+    root: &Path,
+    selected: Option<Uuid>,
+    staged: archive::StagedArchive,
+    passphrase: &[u8],
+    binding: Option<RestoreBinding>,
+) -> Result<VerifiedRestore, VaultError> {
     let id = staged.header.id;
     let (schema, credentials) = inspect_staged(&staged.files, id, &staged.key)?;
     if schema.version != schema::CURRENT_VERSION {

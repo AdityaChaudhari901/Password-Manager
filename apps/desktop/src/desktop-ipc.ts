@@ -18,8 +18,14 @@ export type VaultAction =
   | 'desktop_unlock_sample'
   | 'desktop_lock';
 
+export type RestoreAction =
+  | 'desktop_preview_restore'
+  | 'desktop_confirm_restore'
+  | 'desktop_cancel_restore';
+
 type Command =
   | VaultAction
+  | RestoreAction
   | 'desktop_vault_status'
   | 'desktop_list_records'
   | 'desktop_get_record'
