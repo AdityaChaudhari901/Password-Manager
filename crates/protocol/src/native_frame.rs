@@ -16,10 +16,16 @@ pub fn read<'a>(
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(error) => return Err(error),
     }
-    let length = u32::from_ne_bytes(prefix) as usize;
-    validate_length(length)?;
+    let length = body_length(prefix)?;
     input.read_exact(&mut buffer[..length])?;
     Ok(Some(&buffer[..length]))
+}
+
+/// Validates a complete native-order prefix before the caller reads the body.
+pub fn body_length(prefix: [u8; 4]) -> io::Result<usize> {
+    let length = u32::from_ne_bytes(prefix) as usize;
+    validate_length(length)?;
+    Ok(length)
 }
 
 /// Writes and flushes one frame. The caller provides the encoded message body.

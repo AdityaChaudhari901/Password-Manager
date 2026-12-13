@@ -98,6 +98,10 @@ Store only the theme and the inactivity timeout in the protected application roo
 
 Use the already locked Serde and serde_json versions to read and write a bounded JSON object. Save via the existing same-volume publication with a flushed staged file. The preferences file contains no vault data. These dependencies already ship in the desktop graph and have MIT or Apache-2.0 licenses. [Serde](https://github.com/serde-rs/serde) · [serde_json](https://github.com/serde-rs/json)
 
+## M3.2 — Disposable Windows TLS fixture
+
+The owner approved a test-only pair of Windows processes exchanging synthetic `ping` and `status` over a local named pipe. Reuse the protocol crate for bounded messages, Windows access controls for the current logon, and Tokio for bounded pipe I/O. Use rustls 0.23.49, tokio-rustls 0.26.6 and rcgen 0.14.12 for standard mutual TLS and short-lived fixture certificates. Use their Ring backend with default features disabled. Rustls deprecates the Ring provider because it lacks post-quantum algorithms. The test launcher uses it for disposable local sessions and leaves the production provider choice open. Keep the added dependencies under the Windows fixture's dev-dependency surface. The pinned archives and published registry hashes were checked. Rustls offers Apache-2.0, ISC or MIT terms. Tokio-rustls and rcgen offer MIT or Apache-2.0 terms. [Approved fixture](NATIVE_IPC.md#proposed-m32-mutual-authentication-fixture) · [Rustls](https://docs.rs/crate/rustls/0.23.49) · [Tokio-rustls](https://docs.rs/crate/tokio-rustls/0.26.6) · [rcgen](https://docs.rs/crate/rcgen/0.14.12)
+
 ## Dependency and license policy
 
 - For each new or upgraded dependency, record its purpose, upstream source, pinned version and license in the change review. Inspect transitive additions, enabled features, install/build scripts, native binaries and network behavior. Prefer an existing dependency or platform API when it meets the same requirements.

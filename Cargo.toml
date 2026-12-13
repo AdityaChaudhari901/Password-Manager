@@ -5,6 +5,7 @@ members = [
   "crates/password-generator",
   "crates/protocol",
   "crates/vault-core",
+  "tests/native-ipc",
   "tests/native-messaging",
   "tests/sqlcipher",
 ]

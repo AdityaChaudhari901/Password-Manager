@@ -603,3 +603,26 @@ The existing synthetic `ping` and `status` probe now uses one shared stdio frame
 The focused checks exercised only local synthetic streams. No host registration or real browser profile was required. The production browser and desktop applications were outside the framing change.
 
 **Next task — Continue M3.2 security design review.** Choose and approve how the Windows adapter and service verify each other, how the trusted desktop confirms enrollment, and how revocation survives restarts. Confirm that an unrelated process running as the same user cannot act on an enrollment before connecting the vault owner to the service.
+
+## M3.2 — Mutual-authentication fixture proposal
+
+**Status** — Proposal ready for human review. It covers a disposable Windows fixture using a local named pipe, TLS 1.3 mutual certificate authentication and existing synthetic `ping` and `status` messages. A test launcher provides both expected peer identities independently of the pipe. The proposed cases cover correct peers, missing or substituted identities, endpoint collision, disconnect, revocation and restart. Browser approval and persistent enrollment are separate production design decisions. [Fixture proposal and acceptance checks](NATIVE_IPC.md#proposed-m32-mutual-authentication-fixture)
+
+The repository lockfile and configured local Cargo cache were inspected. They contain no rustls or certificate-generation package for the proposed fixture. The design references Microsoft pipe access and impersonation guidance, rustls configuration documentation and the TLS 1.3 specification. `git diff --check` exited 0. This slice changes documentation only.
+
+**Next task — Review and approve the disposable fixture.** After approval, resolve the project-local TLS dependencies and build the test pair. Verify both peer directions and failure cases before returning to browser enrollment and vault ownership integration.
+
+## M3.2 — Verified synthetic Windows mutual TLS
+
+**Status** — The owner-approved fixture passed on Windows x64. The test launcher starts two disposable processes, generates short-lived test identities in memory, and passes their bootstrap state through inherited private handles. Both sides require TLS 1.3, verify the certificate chain and exact expected leaf, and apply the 1,024-byte codec to synthetic `ping` and `status` only. The client also verifies the expected server name. The pipe rejects remote connections by configuration, scopes access to the current logon, and rejects generic write access in the local test. [Approved scope and evidence](NATIVE_IPC.md#proposed-m32-mutual-authentication-fixture)
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test -p native-ipc-fixture --offline` | Test-first compilation exited 101 because the pipe module did not exist. The pipe passed after implementation. |
+| `cargo test -p native-ipc-fixture -p password-manager-protocol -p native-messaging-probe --offline --locked -- --nocapture` | Exit 0. The fixture accepted both authenticated requests and rejected missing client authentication, untrusted issuers in both directions, same-issuer leaf substitutions and an incorrect server name. It also checked the first-instance collision, the narrowed Windows access rights, bounded handshake time, simultaneous revocation priority, active pipe closure and rejection of stale trust after restart. All nine protocol and probe regression tests passed. |
+| `cargo fmt --all -- --check` and `cargo clippy -p native-ipc-fixture -p password-manager-protocol -p native-messaging-probe --all-targets --offline --locked -- -D warnings` | Both exited 0. |
+| `cargo fetch --offline --target x86_64-pc-windows-msvc` and desktop dependency inspection | Fetch exited 0 using official registry metadata and checksum-verified archives in the project Cargo cache. Rustls, rcgen, tokio-rustls and the fixture were absent from the desktop runtime dependency tree. |
+
+Cargo’s HTTPS transfers initially timed out. The official archives were retrieved and verified against the registry before the offline build. Missing files in cached Windows dependencies were restored from the already locked archives after checksum verification. The first TLS compile caught a moved value in a reply check and an exit-status formatting error. Code review also led to guarded child entry, revocation priority and separate assertions for chain, pin and server-name denial. The final verification ran with disposable processes in one Windows logon. Cross-logon and remote-origin runtime tests remain open.
+
+**Next task — Review production browser enrollment.** Decide how the desktop authorizes the exact live adapter and service identities and how enrollment survives an update or restart. Vault ownership integration awaits that review.

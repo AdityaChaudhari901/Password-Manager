@@ -1,6 +1,6 @@
 # Windows native service IPC design draft
 
-**Status** — Technical review findings recorded. Human approval is pending for Windows peer authentication and enrollment. The M0.5 probe exercises browser-launched stdio with synthetic `ping` and `status`. Its disposable host registration lists one test extension origin. The production boundary is described in [IMPLEMENTATION.md](../IMPLEMENTATION.md), sections 4, 5, 6.2 and 9.
+**Status** — The repository owner approved the disposable Windows mutual-authentication fixture and its denial tests. Production enrollment and persistent trust remain open. The M0.5 probe exercises browser-launched stdio with synthetic `ping` and `status`. Its disposable host registration lists one test extension origin. The production boundary is described in [IMPLEMENTATION.md](../IMPLEMENTATION.md), sections 4, 5, 6.2 and 9.
 
 ## M0.6 shared synthetic message contract
 
@@ -34,3 +34,31 @@ Before secret-bearing integration, exercise unauthorized same-user and cross-use
 | Service ownership | The Tauri app currently instantiates `PrimaryVault` directly. A service transition must retain one owner, keep native unlock, and prevent fallback to a second owner on disconnect. Demonstrate that both synthetic clients observe the same lock state and that restart, revocation, and disconnect invalidate their grants. |
 
 The fixed Chromium stdio framing can be verified independently with the synthetic probe. It uses a native-order 32-bit length prefix, the existing 1,024-byte cap, and the existing public replies. This evidence covers framing and stream handling. Windows named-pipe peer authentication and enrollment require their own approved contract. [Chrome native messaging protocol](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging#native-messaging-protocol)
+
+## Proposed M3.2 mutual-authentication fixture
+
+Start with two disposable Windows processes exchanging the existing synthetic `ping` and `status` messages. Use TLS 1.3 with mutual certificate authentication over one local named pipe. Take forward the named-pipe and single-owner architecture in the implementation plan. A passing fixture would demonstrate that both endpoints can verify the identity approved for that run before processing requests. It would supply evidence for the production enrollment review.
+
+### Choice and limits
+
+- Use rustls with its standard certificate verifiers as the candidate for the synthetic fixture. Windows access controls restrict the pipe's reach, while each TLS endpoint independently proves possession of the key selected for that run. Windows user or logon identity can also restrict access to the pipe, with the application identity established by the certificate. Schannel is the Windows-native TLS option if rustls cannot be adopted. It would need an explicit certificate, trust and stream-handling review. [Rustls configuration builder](https://docs.rs/rustls/latest/rustls/struct.ConfigBuilder.html) · [Named pipe access rights](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)
+- Use a test-controlled issuer and separate short-lived client and server certificates with distinct roles. Keep private keys in memory. The fixture launcher supplies the expected public identities to its children over inherited private handles, independently of the pipe they will test. Require normal certificate chain and server name validation, plus a match to the exact expected peer certificate before admitting application messages. The fixture's server name is used solely for certificate validation and requires no DNS lookup. Turn off TLS resumption and early data so every connection must prove its identity again. [Rustls client certificate verifier](https://docs.rs/rustls/latest/rustls/server/struct.WebPkiClientVerifier.html) · [TLS 1.3 specification](https://www.rfc-editor.org/info/rfc9846/)
+- Give the pipe an explicit logon-scoped DACL with individual access rights, reject remote clients, and fail if the first instance cannot be claimed. The client limits the server's impersonation level to identification. Bound connection attempts, handshake time and application frames. The Windows and TLS checks must both succeed before a request reaches the dispatcher. The fixture starts in the test process tree and uses only the local pipe. [Windows pipe creation](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-createnamedpipew) · [Windows named pipe impersonation](https://learn.microsoft.com/en-us/windows/win32/ipc/impersonating-a-named-pipe-client)
+
+### Acceptance checks
+
+| Case | Required result |
+| --- | --- |
+| Expected peers | Both validate the expected certificate and complete a full handshake. The existing bounded codec carries two ordered synthetic replies. |
+| Incorrect or missing identity at either endpoint | An unknown client, a different valid certificate from the fixture issuer, a missing client certificate, and a mismatched server identity all fail before the dispatcher. The same-user test process receives no application reply. |
+| Pipe boundary and failure | A conflicting first instance prevents the service fixture from starting. The Windows controls, handshake deadlines and disconnect handling terminate failed connections without an alternate transport or owner. |
+| Lifetime | Closing the pipe ends its session. Revoking a fixture admission closes its active channel and prevents subsequent use. Restart establishes new fixture identities and rejects the prior identity. |
+| Scope | The fixture has no path to `PrimaryVault`, installed host registration, browser permissions, credential data or persisted trust records. |
+
+### Production decision after the fixture
+
+The launcher supplies trust in the fixture. A production connection needs an independent way to approve the exact browser adapter and service keys, even if another process runs as the same Windows user. The candidate for an initial browser-connected demonstration is explicit native approval of keys compared with fingerprints shown in trusted extension UI, bound to the exact live adapter and service. Persistent enrollment needs a separate decision about OS-backed identity, updates and revocation across restart. Compromise inside an approved process or of its approval UI remains outside this model. Production credential operations still require the subsequent IPC and release approvals.
+
+**Approved scope** — The disposable Rust fixture and its denial tests. Review the project-local dependencies and licenses before lockfile changes. Browser approval, production credential requests and persistent enrollment retain their separate review requirements.
+
+**Fixture evidence** — The Windows process pair completed mutual TLS before accepting both synthetic messages. The focused tests independently exercised chain validation, exact peer pinning and the expected server name. They also covered pipe-instance collision, refusal of generic write access, handshake timeout, revocation, disconnect and fresh authentication after restart. The approved inputs and trust anchors came from the fixture launcher. The tests ran within one local Windows logon. Remote transport and cross-logon behavior remain outside this runtime evidence. [Commands and results](PROGRESS.md#m32--verified-synthetic-windows-mutual-tls)
