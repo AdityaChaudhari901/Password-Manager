@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { browser } from 'wxt/browser';
 import { isFixtureLogin } from '../../autofill/fill-policy';
 import { type FixtureScenario, fixtureScenarios } from '../../fixture-preview';
@@ -6,6 +6,14 @@ import {
   fixtureAccess as access,
   readFixturePreferences,
 } from '../../fixture-settings';
+import type { FillState } from '../../native-fixture/fill';
+import {
+  enrollmentPagePath,
+  type FixtureChoice,
+  hasKeys,
+  isFixtureChoice,
+  nativePopupPortName,
+} from '../../native-fixture/protocol';
 import {
   enableFixture,
   FIXTURE_ORIGIN,
@@ -16,6 +24,25 @@ import {
 import { GeneratorPanel } from './generator-panel';
 import { SavePreview } from './save-preview';
 import './popup.css';
+
+const nativeFixture = !!import.meta.env.PASSWORD_MANAGER_NATIVE_FIXTURE_HOST;
+const nativeNotices: Record<FillState, string> = {
+  loading: 'Checking the sign-in form and desktop fixture.',
+  ready: 'Select the synthetic login to fill this page.',
+  locked:
+    'Unlock the synthetic vault in the desktop fixture, then reopen the popup.',
+  unavailable:
+    'Open enrollment and approve a connection to the desktop fixture.',
+  filled: 'Synthetic login filled. The form remains unsubmitted.',
+  denied: 'The connection or form changed. Reopen the popup to try again.',
+  unsupported:
+    'No supported sign-in form was found. Reload the fixture and reopen the popup.',
+  empty: 'The desktop fixture has no matching login.',
+};
+
+function isFillState(value: unknown): value is FillState {
+  return typeof value === 'string' && Object.hasOwn(nativeNotices, value);
+}
 
 export function FixturePopup() {
   const [mode, setMode] = useState<SiteMode | 'loading' | 'unavailable'>(
@@ -28,39 +55,83 @@ export function FixturePopup() {
   const [fillNotice, setFillNotice] = useState('');
   const [scenario, setScenario] = useState<FixtureScenario>();
   const [saveContext, setSaveContext] = useState<number>();
+  const [nativeState, setNativeState] = useState<FillState>('loading');
+  const [nativeChoice, setNativeChoice] = useState<FixtureChoice>();
+  const [verifiedOrigin, setVerifiedOrigin] = useState<string>();
+  const generation = useRef(0);
 
   useEffect(() => {
-    let sequence = 0;
+    let toolbarPort: ReturnType<typeof browser.runtime.connect> | undefined;
+    let toolbarReady = false;
+    let toolbarClosed = false;
     function refresh() {
-      const request = ++sequence;
+      const request = ++generation.current;
       setApproval(undefined);
       setFillNotice('');
       setSaveContext(undefined);
+      if (nativeFixture) {
+        setNativeState('loading');
+        setNativeChoice(undefined);
+        setVerifiedOrigin(undefined);
+      }
       void Promise.all([
         readMode(access),
         browser.tabs.query({ active: true, currentWindow: true }),
-        readFixturePreferences(),
+        nativeFixture ? undefined : readFixturePreferences(),
       ]).then(
         ([current, tabs, preferences]) => {
-          if (request === sequence) {
+          if (request === generation.current) {
             setMode(current);
-            setScenario(preferences.scenario);
+            setScenario(preferences?.scenario);
             const url = tabs[0]?.url ?? '';
             const ready =
-              current === 'enabled' && preferences.scenario === 'ready';
+              current === 'enabled' &&
+              (nativeFixture || preferences?.scenario === 'ready');
             const supported = ready && isFixtureLogin(url);
             setActiveFixture(supported);
             if (
-              preferences.savePrompts &&
+              preferences?.savePrompts &&
               ready &&
               (supported || url === `${FIXTURE_ORIGIN}/signup`)
             ) {
               setSaveContext(request);
             }
-            if (supported) {
+            if (supported && nativeFixture) {
+              if (!toolbarReady) {
+                if (toolbarClosed) setNativeState('denied');
+                return;
+              }
+              void browser.runtime
+                .sendMessage({ op: 'fixture:native-prepare' })
+                .then(
+                  (result: unknown) => {
+                    if (request !== generation.current) return;
+                    if (
+                      hasKeys(result, 'state', 'origin', 'choice') &&
+                      result.state === 'ready' &&
+                      result.origin === FIXTURE_ORIGIN &&
+                      isFixtureChoice(result.choice)
+                    ) {
+                      setNativeChoice(result.choice);
+                      setVerifiedOrigin(result.origin);
+                      setNativeState('ready');
+                    } else {
+                      setNativeState(
+                        hasKeys(result, 'state') && isFillState(result.state)
+                          ? result.state
+                          : 'denied',
+                      );
+                    }
+                  },
+                  () => {
+                    if (request === generation.current)
+                      setNativeState('denied');
+                  },
+                );
+            } else if (supported) {
               void browser.runtime.sendMessage({ op: 'fixture:prepare' }).then(
                 (id) => {
-                  if (request !== sequence) return;
+                  if (request !== generation.current) return;
                   if (typeof id === 'string') setApproval(id);
                   else
                     setFillNotice(
@@ -68,7 +139,7 @@ export function FixturePopup() {
                     );
                 },
                 () => {
-                  if (request === sequence)
+                  if (request === generation.current)
                     setFillNotice(
                       'Could not check the sign-in form. Reopen the popup to try again.',
                     );
@@ -78,7 +149,7 @@ export function FixturePopup() {
           }
         },
         () => {
-          if (request === sequence) {
+          if (request === generation.current) {
             setMode('unavailable');
             setScenario('host-unavailable');
             setActiveFixture(false);
@@ -95,6 +166,32 @@ export function FixturePopup() {
       )
         refresh();
     };
+    if (nativeFixture) {
+      const port = browser.runtime.connect({ name: nativePopupPortName });
+      toolbarPort = port;
+      port.onMessage.addListener((message: unknown) => {
+        if (!hasKeys(message, 'kind') || message.kind !== 'ready') return;
+        toolbarReady = true;
+        refresh();
+      });
+      port.onDisconnect.addListener(() => {
+        void browser.runtime.lastError;
+        toolbarReady = false;
+        toolbarClosed = true;
+        refresh();
+      });
+      void browser.tabs
+        .query({ active: true, currentWindow: true })
+        .then(([tab]) => {
+          if (toolbarClosed || toolbarPort !== port) return;
+          if (tab?.windowId === undefined || tab.incognito) {
+            port.disconnect();
+            return;
+          }
+          port.postMessage({ kind: 'bind', windowId: tab.windowId });
+        })
+        .catch(() => port.disconnect());
+    }
     refresh();
     browser.storage.onChanged.addListener(refresh);
     browser.permissions.onAdded.addListener(refresh);
@@ -102,7 +199,8 @@ export function FixturePopup() {
     browser.tabs.onActivated.addListener(refresh);
     browser.tabs.onUpdated.addListener(refreshOnNavigation);
     return () => {
-      sequence += 1;
+      generation.current += 1;
+      toolbarPort?.disconnect();
       browser.storage.onChanged.removeListener(refresh);
       browser.permissions.onAdded.removeListener(refresh);
       browser.permissions.onRemoved.removeListener(refresh);
@@ -110,6 +208,24 @@ export function FixturePopup() {
       browser.tabs.onUpdated.removeListener(refreshOnNavigation);
     };
   }, []);
+
+  async function fillNative(choice: FixtureChoice) {
+    const request = ++generation.current;
+    setNativeChoice(undefined);
+    setNativeState('loading');
+    let state: FillState = 'denied';
+    try {
+      const result: unknown = await browser.runtime.sendMessage({
+        op: 'fixture:native-fill',
+        choice: choice.id,
+      });
+      if (hasKeys(result, 'state') && isFillState(result.state))
+        state = result.state;
+    } catch {
+      // A closed popup or restarted worker can invalidate the selection.
+    }
+    if (request === generation.current) setNativeState(state);
+  }
 
   async function fill(id: string) {
     setApproval(undefined);
@@ -159,37 +275,47 @@ export function FixturePopup() {
         <button
           className="quiet-button"
           type="button"
-          onClick={() => {
-            void browser.runtime
-              .openOptionsPage()
-              .catch(() =>
-                setNotice(
-                  'Could not open extension options. Try opening them from the extensions menu.',
-                ),
-              );
+          onClick={(event) => {
+            if (!event.nativeEvent.isTrusted && nativeFixture) return;
+            const view = nativeFixture
+              ? browser.tabs.create({
+                  url:
+                    browser.runtime.getURL('/').slice(0, -1) +
+                    enrollmentPagePath,
+                })
+              : browser.runtime.openOptionsPage();
+            void view.catch(() =>
+              setNotice(
+                nativeFixture
+                  ? 'Could not open fixture enrollment. Reopen the popup to try again.'
+                  : 'Could not open extension options. Try opening them from the extensions menu.',
+              ),
+            );
           }}
         >
-          Options
+          {nativeFixture ? 'Enrollment' : 'Options'}
         </button>
       </header>
 
-      <section className="site-panel" aria-labelledby="vault-heading">
-        <div className="site-header">
-          <h2 id="vault-heading">Vault simulation</h2>
-          <span
-            className="vault-status"
-            role="status"
-            data-state={scenario ?? 'loading'}
-          >
-            {scenario ? fixtureScenarios[scenario] : 'Loading'}
-          </span>
-        </div>
-        {scenario && scenario !== 'ready' && (
-          <p className="site-description">
-            Choose Ready in Options to try sample fill and save.
-          </p>
-        )}
-      </section>
+      {!nativeFixture && (
+        <section className="site-panel" aria-labelledby="vault-heading">
+          <div className="site-header">
+            <h2 id="vault-heading">Vault simulation</h2>
+            <span
+              className="vault-status"
+              role="status"
+              data-state={scenario ?? 'loading'}
+            >
+              {scenario ? fixtureScenarios[scenario] : 'Loading'}
+            </span>
+          </div>
+          {scenario && scenario !== 'ready' && (
+            <p className="site-description">
+              Choose Ready in Options to try sample fill and save.
+            </p>
+          )}
+        </section>
+      )}
 
       <section className="site-panel" aria-labelledby="site-heading">
         <div className="site-header">
@@ -240,7 +366,42 @@ export function FixturePopup() {
           {notice}
         </p>
       </section>
-      {activeFixture && mode === 'enabled' && (
+      {nativeFixture && activeFixture && mode === 'enabled' && (
+        <section className="site-panel" aria-labelledby="native-login-heading">
+          <div className="site-header">
+            <h2 id="native-login-heading">Desktop fixture login</h2>
+          </div>
+          {verifiedOrigin && (
+            <code className="site-origin" data-fixture-origin>
+              {verifiedOrigin}
+            </code>
+          )}
+          {nativeChoice && (
+            <div className="site-actions">
+              <button
+                type="button"
+                className="primary"
+                data-fixture-choice
+                onClick={(event) => {
+                  if (event.nativeEvent.isTrusted)
+                    void fillNative(nativeChoice);
+                }}
+              >
+                Fill {nativeChoice.label}
+              </button>
+            </div>
+          )}
+          <p
+            className="site-notice"
+            role="status"
+            data-fixture-fill-status
+            data-state={nativeState}
+          >
+            {nativeNotices[nativeState]}
+          </p>
+        </section>
+      )}
+      {!nativeFixture && activeFixture && mode === 'enabled' && (
         <section className="site-panel" aria-labelledby="selector-heading">
           <div className="site-header">
             <h2 id="selector-heading">Sample login</h2>
@@ -266,7 +427,7 @@ export function FixturePopup() {
           </p>
         </section>
       )}
-      {saveContext !== undefined && (
+      {!nativeFixture && saveContext !== undefined && (
         <SavePreview
           key={saveContext}
           onDisable={() => {

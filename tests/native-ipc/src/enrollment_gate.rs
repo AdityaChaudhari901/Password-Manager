@@ -89,6 +89,15 @@ impl Approval {
             .is_some_and(|state| matches!(*state, State::Active))
     }
 
+    pub(super) fn while_active<T>(&self, publish: impl FnOnce() -> T) -> Option<T> {
+        let state = self.lock_live(Instant::now)?;
+        if matches!(*state, State::Active) {
+            Some(publish())
+        } else {
+            None
+        }
+    }
+
     fn lock_live(&self, now: impl FnOnce() -> Instant) -> Option<MutexGuard<'_, State>> {
         let mut state = self.state.lock().ok()?;
         // An observed expiry also invalidates operations already waiting on the lock.

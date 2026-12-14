@@ -1,3 +1,4 @@
+import type { FixtureValues } from '../native-fixture/protocol';
 import { findLoginFields, type LoginFields } from './detector';
 import { isFixtureLogin, isLocalAction } from './fill-policy';
 
@@ -28,20 +29,26 @@ export function getFixtureLogin(): LoginFields | undefined {
   return fields;
 }
 
-export function fillFixtureLogin(intended: LoginFields): boolean {
+export function isFixtureSnapshotCurrent(intended: LoginFields): boolean {
   const current = getFixtureLogin();
-  if (
-    document.visibilityState !== 'visible' ||
-    current?.username !== intended.username ||
-    current.password !== intended.password ||
-    current.form !== intended.form
-  )
-    return false;
+  return (
+    document.visibilityState === 'visible' &&
+    current?.username === intended.username &&
+    current.password === intended.password &&
+    current.form === intended.form
+  );
+}
+
+export function fillFixtureLogin(
+  intended: LoginFields,
+  values: FixtureValues,
+): boolean {
+  if (!isFixtureSnapshotCurrent(intended)) return false;
 
   // Write both fields before emitting events that can trigger page handlers.
-  current.username.value = 'sample-user';
-  current.password.value = 'synthetic-fixture-password';
-  for (const field of [current.username, current.password]) {
+  intended.username.value = values.username;
+  intended.password.value = values.password;
+  for (const field of [intended.username, intended.password]) {
     if (field.isConnected)
       field.dispatchEvent(new Event('input', { bubbles: true }));
   }

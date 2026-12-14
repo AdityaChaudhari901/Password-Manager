@@ -7,6 +7,8 @@ mod enrollment_gate;
 #[cfg(windows)]
 mod enrollment_identity;
 #[cfg(windows)]
+mod fill;
+#[cfg(windows)]
 mod pipe;
 #[cfg(windows)]
 mod scenarios;
@@ -21,12 +23,19 @@ fn main() -> std::process::ExitCode {
     let first = args.next();
     let child = matches!(
         first.as_deref(),
-        Some("--native-ipc-child" | "--browser-enrollment-desktop" | "--browser-shared-owner")
+        Some(
+            "--native-ipc-child"
+                | "--browser-enrollment-desktop"
+                | "--browser-shared-owner"
+                | "--browser-fill-owner"
+        )
     ) || first
         .as_deref()
         .is_some_and(|role| role.starts_with("chrome-extension://"));
     let result = match first.as_deref() {
-        Some("--browser-shared-owner") => shared_transport::owner(args),
+        Some("--browser-shared-owner") => shared_transport::owner(args, false),
+        Some("--browser-fill-owner") => shared_transport::owner(args, true),
+        Some("--browser-fill-checks") => shared_vault::fill_checks::run(),
         Some("--shared-vault-checks") => shared_vault::checks(),
         Some("--browser-enrollment-desktop") => args
             .next()

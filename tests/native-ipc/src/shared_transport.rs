@@ -17,18 +17,20 @@ use password_manager_protocol::{
 use password_manager_vault_core::{PrimaryVaultStatus, SystemEvent};
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::AsyncReadExt,
+    io::{AsyncRead, AsyncReadExt},
     net::windows::named_pipe::NamedPipeServer,
     sync::{Notify, mpsc, oneshot, watch},
     task::JoinHandle,
     time::{interval, timeout_at},
 };
+use zeroize::Zeroizing;
 
 use crate::{
     endpoint::{self, Identity},
     enrollment::{self, LIFETIME, Reply, Review},
     enrollment_gate::Approval,
     enrollment_identity::{self, Peer, Role},
+    fill::{self, Op, PortFill},
     pipe,
     shared_vault::SharedVault,
 };
@@ -70,6 +72,9 @@ enum Control {
     PauseReply {
         peer: Browser,
     },
+    PauseFill {
+        peer: Browser,
+    },
     ResumeReply {
         peer: Browser,
     },
@@ -80,6 +85,7 @@ enum Control {
     Suspend {},
     Resume {},
     CheckLease {},
+    Seed {},
     Stop {},
 }
 
@@ -87,6 +93,7 @@ enum Control {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum OwnerReply {
     Ready { instance: String },
+    Seeded { digest: String },
     Armed { peer: Browser },
     Paused { peer: Browser },
     Released { peer: Browser },
@@ -125,6 +132,7 @@ struct Session {
 struct Admission {
     gate: Arc<Approval>,
     pause_reply: AtomicBool,
+    pause_fill: AtomicBool,
     waiting: AtomicBool,
     resume: Notify,
 }
@@ -132,9 +140,10 @@ struct Admission {
 struct Owner {
     vault: SharedVault,
     unlocked: AtomicBool,
+    fill: bool,
 }
 
-pub(super) fn owner(mut args: impl Iterator<Item = String>) -> io::Result<()> {
+pub(super) fn owner(mut args: impl Iterator<Item = String>, fill: bool) -> io::Result<()> {
     let root = args.next().ok_or(io::ErrorKind::InvalidInput)?;
     let edge = args.next().ok_or(io::ErrorKind::InvalidInput)?;
     let chrome = args.next().ok_or(io::ErrorKind::InvalidInput)?;
@@ -146,6 +155,7 @@ pub(super) fn owner(mut args: impl Iterator<Item = String>) -> io::Result<()> {
     let owner = Arc::new(Owner {
         vault: SharedVault::open(Path::new(&root))?,
         unlocked: AtomicBool::new(false),
+        fill,
     });
     let (send, mut controls) = mpsc::channel(1);
     thread::spawn(move || {
@@ -232,13 +242,20 @@ fn apply(command: Control, owner: &Arc<Owner>, ports: &mut [Port; 2]) -> io::Res
                 None => send_peer(peer, Reply::Denied),
             };
         }
-        Control::PauseReply { peer } => {
+        command @ (Control::PauseReply { peer } | Control::PauseFill { peer }) => {
+            let fill = matches!(command, Control::PauseFill { .. });
             return match ports[peer.index()].current() {
                 Some(session)
                     if session.state.gate.active(Instant::now)
+                        && (!fill || owner.fill)
                         && !session.state.waiting.load(Ordering::Acquire) =>
                 {
-                    session.state.pause_reply.store(true, Ordering::Release);
+                    let arm = if fill {
+                        &session.state.pause_fill
+                    } else {
+                        &session.state.pause_reply
+                    };
+                    arm.store(true, Ordering::Release);
                     enrollment::write_console(&OwnerReply::Armed { peer })
                 }
                 _ => send_peer(peer, Reply::Denied),
@@ -266,6 +283,10 @@ fn apply(command: Control, owner: &Arc<Owner>, ports: &mut [Port; 2]) -> io::Res
             OwnerReply::Locked
         }
         Control::CheckLease {} if owner.vault.single_owner() => OwnerReply::LeaseHeld,
+        Control::Seed {} if owner.fill => match owner.vault.seed_fill() {
+            Ok(digest) => OwnerReply::Seeded { digest },
+            Err(_) => OwnerReply::Denied,
+        },
         Control::SessionLock {} => lifecycle(
             owner,
             ports,
@@ -333,6 +354,7 @@ impl Session {
         let state = Arc::new(Admission {
             gate,
             pause_reply: AtomicBool::new(false),
+            pause_fill: AtomicBool::new(false),
             waiting: AtomicBool::new(false),
             resume: Notify::new(),
         });
@@ -395,7 +417,8 @@ async fn serve(
     let reviewed = waiting.await.map_err(|_| io::ErrorKind::BrokenPipe)?;
     let mut stream = enrollment::authenticate(pipe, identity, &reviewed, &admission.gate).await?;
     send_peer(peer, Reply::Admitted)?;
-    let (handoff, mut replies) = mpsc::channel::<Vec<u8>>(1);
+    let (handoff, mut replies) = mpsc::channel::<Zeroizing<Vec<u8>>>(1);
+    let mut fill = PortFill::default();
     loop {
         let bytes = match endpoint::read_frame(&mut stream).await {
             Ok(Some(bytes)) => bytes,
@@ -403,34 +426,59 @@ async fn serve(
             Err(error) if endpoint::closed(&error) => return Ok(()),
             Err(error) => return Err(error),
         };
-        let request = parse_request(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
         let status = owner.vault.status();
         if !admission.gate.active(Instant::now)
             || (owner.unlocked.load(Ordering::Acquire) && status != PrimaryVaultStatus::Unlocked)
         {
             return Ok(());
         }
-        let protected =
-            matches!(request.op, Operation::Status) && status == PrimaryVaultStatus::Unlocked;
         let expected = owner.vault.admission();
-        if protected && admission.pause_reply.swap(false, Ordering::AcqRel) {
-            admission.waiting.store(true, Ordering::Release);
-            enrollment::write_console(&OwnerReply::Paused { peer })?;
-            // Any read completion closes this channel while the first reply is held.
-            let mut unexpected = [0];
-            if matches!(
-                select(
-                    Box::pin(stream.read(&mut unexpected)),
-                    Box::pin(admission.resume.notified()),
-                )
-                .await,
-                Either::Left(_)
-            ) {
+        let (reply, protected, pending_fill) = if owner.fill {
+            let request = fill::Request::parse(&bytes)?;
+            match fill.prepare(&owner.vault, &request, expected, Instant::now()) {
+                Ok(prepared) => {
+                    let arm = match request.op {
+                        Op::Status => Some(&admission.pause_reply),
+                        Op::FixtureRelease => Some(&admission.pause_fill),
+                        Op::FixtureCandidates | Op::FixtureAuthorize => None,
+                    };
+                    if let Some(armed) = arm
+                        && !pause(peer, &mut stream, admission, armed).await?
+                    {
+                        return Ok(());
+                    }
+                    (
+                        prepared.encode(&owner.vault, &request, Instant::now())?,
+                        true,
+                        Some(prepared),
+                    )
+                }
+                Err(code) => (request.failure(code)?, false, None),
+            }
+        } else {
+            let request = parse_request(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+            let protected =
+                matches!(request.op, Operation::Status) && status == PrimaryVaultStatus::Unlocked;
+            if protected && !pause(peer, &mut stream, admission, &admission.pause_reply).await? {
                 return Ok(());
             }
-        }
-        let reply = encode_reply(request, status)?;
-        let submit = || admission.gate.active(Instant::now) && handoff.try_send(reply).is_ok();
+            (
+                Zeroizing::new(encode_reply(request, status)?),
+                protected,
+                None,
+            )
+        };
+        // The current-thread runtime serializes console changes and record access with
+        // reply construction. Hold both admission gates only for the bounded handoff.
+        let submit = || {
+            admission
+                .gate
+                .while_active(|| {
+                    pending_fill.is_none_or(|prepared| prepared.release_is_live(Instant::now()))
+                        && handoff.try_send(reply).is_ok()
+                })
+                .unwrap_or(false)
+        };
         let submitted = if protected {
             owner
                 .vault
@@ -445,6 +493,29 @@ async fn serve(
         let bytes = replies.try_recv().map_err(io::Error::other)?;
         endpoint::write_frame(&mut stream, &bytes).await?;
     }
+}
+
+async fn pause(
+    peer: Browser,
+    stream: &mut (impl AsyncRead + Unpin),
+    admission: &Admission,
+    armed: &AtomicBool,
+) -> io::Result<bool> {
+    if !armed.swap(false, Ordering::AcqRel) {
+        return Ok(true);
+    }
+    admission.waiting.store(true, Ordering::Release);
+    enrollment::write_console(&OwnerReply::Paused { peer })?;
+    // Any read completion closes this channel while the first reply is held.
+    let mut unexpected = [0];
+    Ok(matches!(
+        select(
+            Box::pin(stream.read(&mut unexpected)),
+            Box::pin(admission.resume.notified())
+        )
+        .await,
+        Either::Right(_)
+    ))
 }
 
 fn encode_reply(request: Request, status: PrimaryVaultStatus) -> io::Result<Vec<u8>> {

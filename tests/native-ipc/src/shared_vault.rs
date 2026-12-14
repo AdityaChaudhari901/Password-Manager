@@ -1,21 +1,39 @@
 use std::{
-    env, fs, io,
+    env,
+    fmt::Write,
+    fs, io,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 use password_manager_vault_core::{
-    DesktopSettings, PrimaryVault, PrimaryVaultStatus, ProtectedVaultDirectory, SystemEvent,
-    UnlockAdmission, VaultError,
+    CredentialDetails, CredentialFields, DesktopSettings, PrimaryVault, PrimaryVaultStatus,
+    ProtectedVaultDirectory, SystemEvent, UnlockAdmission, Uuid, VaultError,
 };
+use sha2::{Digest, Sha256};
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+use zeroize::Zeroizing;
+
+#[path = "fill_checks.rs"]
+pub(crate) mod fill_checks;
 
 const SCRATCH_PREFIX: &str = "password-manager-shared-owner-";
 const SAMPLE: &[u8] = b"synthetic native IPC owner fixture only";
+const FILL_ORIGIN: &str = "https://fixture-login.example.test";
+const FILL_TITLE: &str = "Synthetic login";
+
+struct FillSample {
+    id: Uuid,
+    username: Zeroizing<String>,
+    password: Zeroizing<String>,
+    digest: String,
+}
 
 pub(super) struct SharedVault {
     owner: PrimaryVault,
     vault_path: PathBuf,
+    sample: Mutex<Option<FillSample>>,
 }
 
 impl SharedVault {
@@ -60,7 +78,11 @@ impl SharedVault {
                 .map_err(io::Error::other)?;
             owner.create(SAMPLE).map_err(io::Error::other)?;
         }
-        Ok(Self { owner, vault_path })
+        Ok(Self {
+            owner,
+            vault_path,
+            sample: Mutex::new(None),
+        })
     }
 
     pub(super) fn admission(&self) -> UnlockAdmission {
@@ -100,6 +122,85 @@ impl SharedVault {
             ProtectedVaultDirectory::open_or_create(&self.vault_path).and_then(PrimaryVault::open),
             Err(VaultError::Busy)
         )
+    }
+
+    pub(super) fn seed_fill(&self) -> io::Result<String> {
+        if self.status() != PrimaryVaultStatus::Unlocked {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let mut sample = self.sample.lock().map_err(|_| io::ErrorKind::Other)?;
+        if let Some(existing) = sample.as_ref() {
+            return Ok(existing.digest.clone());
+        }
+        let expected = self.admission();
+        if !self
+            .owner
+            .records(expected, "", 1, 0)
+            .map_err(io::Error::other)?
+            .is_empty()
+        {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let username = Zeroizing::new(Uuid::new_v4().simple().to_string());
+        let password = Zeroizing::new(Uuid::new_v4().simple().to_string());
+        let bytes = Sha256::new()
+            .chain_update(username.as_bytes())
+            .chain_update(b":")
+            .chain_update(password.as_bytes())
+            .finalize();
+        let mut digest = String::with_capacity(64);
+        for byte in bytes {
+            write!(digest, "{byte:02x}").map_err(io::Error::other)?;
+        }
+        let id = self
+            .owner
+            .add_record(
+                expected,
+                CredentialFields {
+                    title: FILL_TITLE,
+                    username: &username,
+                    favorite: false,
+                    origins: &[FILL_ORIGIN],
+                },
+                password.as_bytes(),
+            )
+            .map_err(io::Error::other)?;
+        *sample = Some(FillSample {
+            id,
+            username,
+            password,
+            digest: digest.clone(),
+        });
+        Ok(digest)
+    }
+
+    pub(super) fn fill_record(
+        &self,
+        expected: UnlockAdmission,
+    ) -> io::Result<Option<CredentialDetails>> {
+        let sample = self.sample.lock().map_err(|_| io::ErrorKind::Other)?;
+        let Some(sample) = sample.as_ref() else {
+            return Ok(None);
+        };
+        let details = self
+            .owner
+            .record(expected, sample.id)
+            .map_err(io::Error::other)?;
+        Ok(details.filter(|row| {
+            row.origins == [FILL_ORIGIN]
+                && row.metadata.title == FILL_TITLE
+                && row.metadata.username == *sample.username
+        }))
+    }
+
+    pub(super) fn with_fill_sample<T>(
+        &self,
+        id: Uuid,
+        encode: impl FnOnce(&str, &str) -> T,
+    ) -> Option<T> {
+        let sample = self.sample.lock().ok()?;
+        let sample = sample.as_ref().filter(|sample| sample.id == id)?;
+        Some(encode(&sample.username, &sample.password))
     }
 }
 

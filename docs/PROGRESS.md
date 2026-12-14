@@ -691,3 +691,32 @@ One protected SQLCipher `PrimaryVault` serves independently approved Edge and Ch
 Production enrollment, signed installation, and physical Windows lifecycle delivery remain open. The fixture uses only synthetic state and keeps the installed browser and desktop applications outside its test surface.
 
 **Next task — Review the M3.3 synthetic candidate and fill contract.** Build the fixture-only path after that trust boundary is approved, then continue the synthetic save journey before the wider MVP regression pass.
+
+## M3.3 — Synthetic candidate and fill review
+
+**Status** — The owner approved the contract. It connects the existing trusted WXT toolbar popup to the authorized shared-owner fixture and limits delivery to a single generated synthetic login on the exact existing loopback route. The design defines scope, native and browser reply ordering, per-port invalidation and the required browser checks. [Approved contract](NATIVE_IPC.md#approved-m33-synthetic-selection-and-fill)
+
+Reviewed the current worker, popup, form snapshot, fixture IPC and vault owner with a focused read-only browser-side review. The current content script fills bundled values and the development manifest has no native host permission. The proposed opt-in build obtains values only from the approved live IPC port. The existing Rust and TypeScript contracts cover synthetic ping and status. Chromium documentation confirms document-targeted messaging and browser-reported popup contexts. [Chromium tabs API](https://developer.chrome.com/docs/extensions/reference/api/tabs#method-sendMessage) · [Chromium runtime API](https://developer.chrome.com/docs/extensions/reference/api/runtime#method-getContexts)
+
+`node --test tests/fixtures/fill-policy.test.mjs packages/types/protocol.test.mjs` exited 0 with six passed, zero failed and zero skipped. This checks the existing approval policy and TypeScript message validation. `git diff --check` exited 0 and seven added local Markdown references resolved. The combined WXT and native fill route has its own pending acceptance checks.
+
+**Next task — Implement the approved M3.3 synthetic fill contract.** Use focused fail-closed checks during implementation. Continue the synthetic save path before the wider regression pass.
+
+## M3.3 — Native synthetic selection and fill
+
+**Status** — The end-to-end synthetic path passed in disposable Edge 159.0.4402.55 and Chrome for Testing 159.0.8154.59 on Windows x64. The installed host and real-data release gates remain open.
+
+The explicit development build uses the approved native port for listing one seeded SQLCipher record, granting one selection and releasing its generated sample. The toolbar popup binds its browser window and lifetime to the current target. The isolated script receives values only after a fresh same-port status check and a fresh exact-document form check. The fixture tab matches a native digest to verify the generated value without emitting it. [Approved contract and test command](NATIVE_IPC.md#approved-m33-synthetic-selection-and-fill)
+
+| Check | Observed result |
+| --- | --- |
+| Test-first compile and browser setup | The incomplete native fixture failed compilation before the fill module and seed method existed. The earlier browser bundle failed the dedicated native-permission assertion. The initial live browser run exposed the normal loopback permission dialog and Edge's `-1` popup context window ID. The runner now uses the browser's normal consent control, and the worker matches the trusted toolbar's browser-reported window against the focused window. |
+| `<transport executable> --browser-fill-checks` and `--shared-vault-checks` | Exit 0 under the approved Windows ACL execution. Focused checks exercised strict frame and response validation, wrong context, cross-port use, stale admission, duplicate release, expiry at handoff, revision changes, and the shared owner's protected root and lease. |
+| `cargo test -p native-ipc-fixture -p password-manager-protocol -p native-messaging-probe --offline --locked -- --nocapture` | Exit 0. The Windows transport fixture and all nine Rust protocol and probe tests passed. The existing OpenSSL `LNK4099` warning remains. |
+| `node --test tests/fixtures/fill-policy.test.mjs packages/types/protocol.test.mjs apps/browser-extension/native-fixture/protocol.test.mjs` | Exit 0 with 11 passed. Application response ID, operation, shape and byte limits are checked alongside the existing browser approval rules. |
+| `pnpm lint`, extension `typecheck`, Cargo format and focused Clippy, WXT builds and artifact checks | Exit 0. Standard and standalone development builds exclude native permission and release. The dedicated build has only the optional loopback grant, has the native enrollment UI, and excludes the bundled sample-fill fallback. |
+| `node tests/native-ipc/browser/native-fill.mjs <transport executable> <WXT fixture directory>` | Exit 0 with both browsers. Trusted selection produced exactly two field writes with no submission. Scripted selection, replaced or hidden fields and mismatched submit destination were rejected. Held replies produced no writes after same-document navigation, popup closure, global lock, per-peer revocation, permission withdrawal or owner exit. Revoking Edge left Chrome usable. |
+
+The sample value is generated and held by the disposable native fixture. This verifies the release and DOM delivery boundaries for synthetic data. General stored-password retrieval, signed installation and production trust require their separate reviews.
+
+**Next task — Review the M3.4 synthetic save and update contract.** Preserve explicit confirmation and revision checks, then complete the synthetic save journey before the wider MVP regression pass.

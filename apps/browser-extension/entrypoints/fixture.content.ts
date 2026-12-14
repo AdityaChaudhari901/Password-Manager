@@ -1,8 +1,17 @@
 import { browser } from 'wxt/browser';
 import type { LoginFields } from '../autofill/detector';
-import { fillFixtureLogin, getFixtureLogin } from '../autofill/fill-form';
+import {
+  fillFixtureLogin,
+  getFixtureLogin,
+  isFixtureSnapshotCurrent,
+} from '../autofill/fill-form';
 import { approvalLifetime } from '../autofill/fill-policy';
 import { observeForms } from '../autofill/launcher';
+import {
+  hasKeys,
+  isFixtureId,
+  isFixtureValues,
+} from '../native-fixture/protocol';
 import { FIXTURE_MATCHES, isEnabledFixture } from '../site-access';
 
 export default defineContentScript({
@@ -10,6 +19,8 @@ export default defineContentScript({
   registration: 'runtime',
   runAt: 'document_idle',
   main(ctx) {
+    const nativeFixture = !!import.meta.env
+      .PASSWORD_MANAGER_NATIVE_FIXTURE_HOST;
     let stop: (() => void) | undefined;
     let revision = 0;
     let intended:
@@ -57,6 +68,7 @@ export default defineContentScript({
       if (
         !ctx.isValid ||
         sender.id !== browser.runtime.id ||
+        sender.tab !== undefined ||
         sender.url !== `${browser.runtime.getURL('/')}background.js` ||
         !message ||
         typeof message.id !== 'string' ||
@@ -64,6 +76,11 @@ export default defineContentScript({
       )
         return;
       if (message.op === 'fixture:prepare') {
+        if (
+          nativeFixture &&
+          (!hasKeys(message, 'op', 'id') || !isFixtureId(message.id))
+        )
+          return;
         const fields = getFixtureLogin();
         intended = fields
           ? {
@@ -73,6 +90,32 @@ export default defineContentScript({
             }
           : undefined;
         respond(!!intended);
+      } else if (nativeFixture) {
+        const snapshot = intended;
+        if (
+          message.op === 'fixture:preflight' &&
+          hasKeys(message, 'op', 'id')
+        ) {
+          const valid =
+            !!snapshot &&
+            message.id === snapshot.id &&
+            performance.now() < snapshot.expires &&
+            isFixtureSnapshotCurrent(snapshot.fields);
+          if (!valid) intended = undefined;
+          respond(valid);
+        } else if (
+          message.op === 'fixture:deliver' &&
+          hasKeys(message, 'op', 'id', 'values')
+        ) {
+          intended = undefined;
+          respond(
+            !!snapshot &&
+              message.id === snapshot.id &&
+              performance.now() < snapshot.expires &&
+              isFixtureValues(message.values) &&
+              fillFixtureLogin(snapshot.fields, message.values),
+          );
+        }
       } else if (message.op === 'fixture:fill') {
         const snapshot = intended;
         intended = undefined;
@@ -80,7 +123,10 @@ export default defineContentScript({
           !!snapshot &&
             message.id === snapshot.id &&
             performance.now() < snapshot.expires &&
-            fillFixtureLogin(snapshot.fields),
+            fillFixtureLogin(snapshot.fields, {
+              username: 'sample-user',
+              password: 'synthetic-fixture-password',
+            }),
         );
       }
     };
@@ -103,6 +149,10 @@ export default defineContentScript({
     window.navigation?.addEventListener('currententrychange', refresh, {
       signal: ctx.signal,
     });
+    if (nativeFixture) {
+      window.addEventListener('popstate', refresh, { signal: ctx.signal });
+      window.addEventListener('hashchange', refresh, { signal: ctx.signal });
+    }
     ctx.onInvalidated(() => {
       reset();
       browser.storage.onChanged.removeListener(refresh);

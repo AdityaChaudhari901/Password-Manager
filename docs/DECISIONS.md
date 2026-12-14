@@ -112,6 +112,10 @@ The fixture references three already locked packages directly as Windows dev dep
 
 The owner approved the synthetic two-browser fixture. Use one existing `PrimaryVault` on a disposable encrypted root. An isolated native console drives the owner, and two independently approved ports retain the existing TLS 1.3 and certificate checks. The fixture alone returns the existing `VAULT_LOCKED` envelope for an authenticated status request. Global invalidation retires both ports. Peer revocation retires only the affected port. Check the current owner admission at bounded reply handoff and keep pipe I/O outside the owner lock. Use the workspace vault crate and the already locked `tempfile` crate as Windows fixture dev dependencies. [Approved scope](NATIVE_IPC.md#approved-two-browser-synthetic-owner-fixture)
 
+## M3.3 — Native synthetic sample fill
+
+The owner approved an explicit disposable WXT build that binds one native port to the existing two-sided certificate enrollment. Candidate metadata comes from one seeded SQLCipher record. The fixture keeps that record's generated sample in memory for a one-use release while the real vault owner remains unlocked. The background rechecks its trusted popup, target document, permission, form snapshot, and same-port owner status before handing the sample to the isolated script. The standard build excludes the native fixture permission and commands. The standalone development preview keeps its prior local sample flow. The fixture reuses workspace dependencies. [Approved contract](NATIVE_IPC.md#approved-m33-synthetic-selection-and-fill)
+
 ## Dependency and license policy
 
 - For each new or upgraded dependency, record its purpose, upstream source, pinned version and license in the change review. Inspect transitive additions, enabled features, install/build scripts, native binaries and network behavior. Prefer an existing dependency or platform API when it meets the same requirements.

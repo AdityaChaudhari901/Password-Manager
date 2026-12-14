@@ -1,7 +1,7 @@
 use std::{
     env,
     io::{self, BufRead, Read, Write},
-    sync::{Arc, mpsc},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -13,17 +13,21 @@ use password_manager_protocol::{
 };
 use rustls::{RootCertStore, pki_types::CertificateDer};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::value::RawValue;
 use tokio::{
+    io::AsyncReadExt,
     net::windows::named_pipe::{NamedPipeClient, NamedPipeServer},
-    sync::{oneshot, watch},
+    sync::{mpsc, oneshot, watch},
     time::{timeout, timeout_at},
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector, client, server};
+use zeroize::Zeroizing;
 
 use crate::{
     endpoint::{self, Identity},
     enrollment_gate::Approval,
     enrollment_identity::{self, Peer, Role},
+    fill::{BrowserRequest, Request as FillRequest},
     pipe,
 };
 
@@ -59,6 +63,9 @@ pub(super) enum Reply<'a> {
     Admitted,
     Result {
         result: SyntheticResult,
+    },
+    Response {
+        response: &'a RawValue,
     },
     Locked,
     Denied,
@@ -277,13 +284,13 @@ pub(super) fn adapter(origin: &str) -> io::Result<()> {
     let mut identity = Some(identity);
     let mut review = Review::new(Role::Adapter, local, Arc::clone(&gate));
     let runtime = runtime()?;
-    let (send, commands) = mpsc::sync_channel(1);
+    let (send, mut commands) = mpsc::channel(1);
     let (input_closed, mut stopping) = watch::channel(());
     let input_gate = Arc::clone(&gate);
     thread::spawn(move || {
         let mut input = io::stdin().lock();
         while let Ok(Some(command)) = read_native(&mut input) {
-            if send.send(command).is_err() {
+            if send.blocking_send(command).is_err() {
                 break;
             }
         }
@@ -291,30 +298,62 @@ pub(super) fn adapter(origin: &str) -> io::Result<()> {
         drop(input_closed);
     });
 
-    let mut stream = None;
+    let mut stream: Option<client::TlsStream<NamedPipeClient>> = None;
+    let mut supervise = false;
     let mut output = io::stdout().lock();
-    while let Ok(command) =
-        commands.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-    {
+    while let Ok(Some(command)) = runtime.block_on(async {
+        timeout_at(deadline.into(), async {
+            let Some(stream) = stream.as_mut().filter(|_| supervise) else {
+                return commands.recv().await;
+            };
+            let mut unexpected = [0];
+            match select(
+                Box::pin(stream.read(&mut unexpected)),
+                Box::pin(commands.recv()),
+            )
+            .await
+            {
+                Either::Left(_) => None,
+                Either::Right((command, _)) => command,
+            }
+        })
+        .await
+    }) {
         if Instant::now() >= deadline {
             break;
         }
         let reply = match command {
-            Control::Offer {} => review.offer(),
-            Control::Import { pem } => review.import(&pem),
-            Control::Approve { leaf, issuer } if review.approve(&leaf, &issuer) => Reply::Approved,
-            Control::Cancel {} => {
+            NativeControl::Enrollment(Control::Offer {}) => review.offer(),
+            NativeControl::Enrollment(Control::Import { pem }) => review.import(&pem),
+            NativeControl::Enrollment(Control::Approve { leaf, issuer })
+                if review.approve(&leaf, &issuer) =>
+            {
+                Reply::Approved
+            }
+            NativeControl::Enrollment(Control::Cancel {}) => {
                 gate.revoke();
                 drop(stream.take());
                 return write_native(&mut output, Reply::Cancelled);
             }
-            operation @ (Control::Ping {} | Control::Status {}) if review.approved => {
+            command @ (NativeControl::Enrollment(Control::Ping {} | Control::Status {})
+            | NativeControl::Application(_))
+                if review.approved =>
+            {
                 let peer = review.peer.as_ref().ok_or(io::ErrorKind::InvalidData)?;
-                let request = if matches!(operation, Control::Ping {}) {
-                    Operation::Ping
-                } else {
-                    Operation::Status
+                let request = match command {
+                    NativeControl::Enrollment(Control::Ping {}) => {
+                        AdapterRequest::Legacy(Operation::Ping)
+                    }
+                    NativeControl::Enrollment(Control::Status {}) => {
+                        AdapterRequest::Legacy(Operation::Status)
+                    }
+                    NativeControl::Application(BrowserRequest { request: raw, .. }) => {
+                        let request = FillRequest::parse(raw.get().as_bytes())?;
+                        AdapterRequest::Fill { request, raw }
+                    }
+                    _ => unreachable!(),
                 };
+                supervise |= matches!(&request, AdapterRequest::Fill { .. });
                 let outcome = runtime.block_on(async {
                     let exchanging = timeout_at(deadline.into(), async {
                         if stream.is_none() {
@@ -322,12 +361,16 @@ pub(super) fn adapter(origin: &str) -> io::Result<()> {
                                 identity.take().ok_or(io::ErrorKind::InvalidData)?;
                             stream = Some(connect(&name, adapter_identity, peer, &gate).await?);
                         }
-                        exchange(
-                            stream.as_mut().ok_or(io::ErrorKind::NotConnected)?,
-                            request,
-                            &gate,
-                        )
-                        .await
+                        let stream = stream.as_mut().ok_or(io::ErrorKind::NotConnected)?;
+                        match request {
+                            AdapterRequest::Legacy(op) => exchange(stream, op, &gate).await,
+                            AdapterRequest::Fill { request, raw } => {
+                                let response =
+                                    exchange_frame(stream, raw.get().as_bytes(), &gate).await?;
+                                request.validate_reply(&response)?;
+                                Ok(BrowserResult::Application(response))
+                            }
+                        }
                     });
                     match select(Box::pin(stopping.changed()), Box::pin(exchanging)).await {
                         Either::Left(_) => None,
@@ -337,6 +380,15 @@ pub(super) fn adapter(origin: &str) -> io::Result<()> {
                 match outcome {
                     Some(Ok(Ok(BrowserResult::Synthetic(result)))) => Reply::Result { result },
                     Some(Ok(Ok(BrowserResult::Locked))) => Reply::Locked,
+                    Some(Ok(Ok(BrowserResult::Application(response)))) => {
+                        let response =
+                            serde_json::from_slice::<&RawValue>(&response).map_err(invalid)?;
+                        if !gate.active(Instant::now) {
+                            break;
+                        }
+                        write_native(&mut output, Reply::Response { response })?;
+                        continue;
+                    }
                     None => break,
                     _ => {
                         gate.revoke();
@@ -374,6 +426,15 @@ async fn connect(
 enum BrowserResult {
     Synthetic(SyntheticResult),
     Locked,
+    Application(Zeroizing<Vec<u8>>),
+}
+
+enum AdapterRequest {
+    Legacy(Operation),
+    Fill {
+        request: FillRequest,
+        raw: Box<RawValue>,
+    },
 }
 
 async fn exchange(
@@ -392,16 +453,7 @@ async fn exchange(
         payload: EmptyPayload {},
     };
     let body = serde_json::to_vec(&request).map_err(invalid)?;
-    if !gate.active(Instant::now) {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    endpoint::write_frame(stream, &body).await?;
-    let response = endpoint::read_frame(stream)
-        .await?
-        .ok_or(io::ErrorKind::UnexpectedEof)?;
-    if !gate.active(Instant::now) {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
+    let response = exchange_frame(stream, &body, gate).await?;
     match parse_response(&response) {
         Ok(Response::Success(reply))
             if reply.id == id
@@ -419,6 +471,26 @@ async fn exchange(
         }
         _ => Err(io::ErrorKind::InvalidData.into()),
     }
+}
+
+async fn exchange_frame(
+    stream: &mut client::TlsStream<NamedPipeClient>,
+    body: &[u8],
+    gate: &Approval,
+) -> io::Result<Zeroizing<Vec<u8>>> {
+    if !gate.active(Instant::now) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    endpoint::write_frame(stream, body).await?;
+    let response = Zeroizing::new(
+        endpoint::read_frame(stream)
+            .await?
+            .ok_or(io::ErrorKind::UnexpectedEof)?,
+    );
+    if !gate.active(Instant::now) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(response)
 }
 
 fn roots(peer: &Peer) -> io::Result<RootCertStore> {
@@ -459,7 +531,12 @@ fn valid_extension_origin(origin: &str) -> bool {
         .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| (b'a'..=b'p').contains(&byte)))
 }
 
-fn read_native(input: &mut impl Read) -> io::Result<Option<Control>> {
+enum NativeControl {
+    Enrollment(Control),
+    Application(BrowserRequest),
+}
+
+fn read_native(input: &mut impl Read) -> io::Result<Option<NativeControl>> {
     let mut prefix = [0; 4];
     match input.read_exact(&mut prefix[..1]) {
         Ok(()) => input.read_exact(&mut prefix[1..])?,
@@ -472,11 +549,16 @@ fn read_native(input: &mut impl Read) -> io::Result<Option<Control>> {
     }
     let mut body = vec![0; length];
     input.read_exact(&mut body)?;
-    serde_json::from_slice(&body).map(Some).map_err(invalid)
+    if let Ok(request) = BrowserRequest::parse(&body) {
+        return Ok(Some(NativeControl::Application(request)));
+    }
+    serde_json::from_slice(&body)
+        .map(|control| Some(NativeControl::Enrollment(control)))
+        .map_err(invalid)
 }
 
 fn write_native(output: &mut impl Write, reply: Reply<'_>) -> io::Result<()> {
-    let body = serde_json::to_vec(&reply).map_err(invalid)?;
+    let body = Zeroizing::new(serde_json::to_vec(&reply).map_err(invalid)?);
     if body.len() > MAX_CONTROL_BYTES {
         return Err(io::ErrorKind::InvalidData.into());
     }

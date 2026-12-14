@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -51,6 +52,16 @@ function registerHost(...args) {
   });
 }
 
+function requireUnregistered(registry) {
+  try {
+    registerHost('query', registry);
+  } catch (error) {
+    if (error.status === 1) return;
+    throw error;
+  }
+  throw new Error('Use a fresh disposable native host name');
+}
+
 function createExtension(root, hostName) {
   const directory = join(root, 'extension');
   mkdirSync(directory);
@@ -80,6 +91,10 @@ function createExtension(root, hostName) {
     source.replace('__NATIVE_HOST_NAME__', hostName),
   );
 
+  return unpackedExtension(directory);
+}
+
+function unpackedExtension(directory) {
   // Chromium derives the ID of an unpacked Windows extension from its UTF-16 path.
   const hash = createHash('sha256').update(directory, 'utf16le').digest();
   const id = Array.from(hash.subarray(0, 16), (byte) =>
@@ -143,9 +158,10 @@ function command(socket, method, params) {
   });
 }
 
-async function evaluate(socket, expression) {
+async function evaluate(socket, expression, userGesture = false) {
   const result = await command(socket, 'Runtime.evaluate', {
     expression,
+    userGesture,
     awaitPromise: true,
     returnByValue: true,
   });
@@ -277,14 +293,33 @@ async function useTemporaryDirectory(prefix, exercise) {
   }
 }
 
-function useBrowser(host, { executable, name, vendor }, exercise) {
+function useBrowser(
+  host,
+  { executable, name, vendor, fillExtension, headless = true },
+  exercise,
+) {
   return useTemporaryDirectory('password-manager-enrollment-', async (root) => {
     const suffix = randomUUID().replaceAll('-', '');
-    const hostName = `dev.localfirst.passwordmanager.enrollment_${suffix}`;
+    const hostName =
+      fillExtension?.hostName ??
+      `dev.localfirst.passwordmanager.enrollment_${suffix}`;
+    if (fillExtension) {
+      assert.match(
+        hostName,
+        /^dev\.localfirst\.passwordmanager\.fill_[a-f0-9]{32}$/,
+      );
+    }
     const registry = `HKCU\\SOFTWARE\\${vendor}\\NativeMessagingHosts\\${hostName}`;
     const pipe = `\\\\.\\pipe\\password-manager-synthetic-${suffix}`;
     const profile = join(root, 'profile');
-    const extension = createExtension(root, hostName);
+    let extension;
+    if (fillExtension) {
+      const directory = join(root, 'extension');
+      cpSync(fillExtension.directory, directory, { recursive: true });
+      extension = unpackedExtension(directory);
+    } else {
+      extension = createExtension(root, hostName);
+    }
     const manifest = join(root, 'host.json');
     writeFileSync(
       manifest,
@@ -306,13 +341,13 @@ function useBrowser(host, { executable, name, vendor }, exercise) {
       browser = spawn(
         executable,
         [
-          '--headless',
+          ...(headless ? ['--headless'] : []),
           '--no-first-run',
           '--disable-sync',
           '--disable-background-networking',
           '--disable-component-update',
           '--no-proxy-server',
-          '--host-resolver-rules=MAP * ~NOTFOUND',
+          '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
           '--remote-debugging-address=127.0.0.1',
           '--remote-debugging-port=0',
           `--user-data-dir=${profile}`,
@@ -326,7 +361,7 @@ function useBrowser(host, { executable, name, vendor }, exercise) {
             PASSWORD_MANAGER_FIXTURE_ORIGIN: extension.origin,
           },
           stdio: 'ignore',
-          windowsHide: true,
+          windowsHide: headless,
         },
       );
       await once(browser, 'spawn');
@@ -370,34 +405,53 @@ function useBrowser(host, { executable, name, vendor }, exercise) {
       }
     }
 
-    async function usePage(exercise) {
+    async function usePage(
+      exercise,
+      url = `${extension.origin}enrollment.html`,
+    ) {
       const { port } = debuggerDescriptor;
-      const url = `${extension.origin}enrollment.html`;
       const response = await fetch(
         `http://127.0.0.1:${port}/json/new?${encodeURIComponent(url)}`,
         { method: 'PUT', signal: AbortSignal.timeout(deadlineMs) },
       );
       assert.ok(response.ok);
       const page = await response.json();
-      const debuggerUrl = new URL(page.webSocketDebuggerUrl);
-      assert.equal(debuggerUrl.origin, `ws://127.0.0.1:${port}`);
-      assert.match(debuggerUrl.pathname, /^\/devtools\/page\/[a-f0-9-]+$/i);
-      const socket = await openDebugger(debuggerUrl);
-      try {
+      return useTarget(page, async (socket) => {
         await waitFor(
           () =>
             evaluate(
               socket,
               `location.href === ${JSON.stringify(url)} && document.readyState === 'complete'`,
             ),
-          'the trusted extension page',
+          'the disposable fixture page',
         );
+        return exercise(socket);
+      });
+    }
+
+    async function targets() {
+      const { port } = debuggerDescriptor;
+      const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
+        signal: AbortSignal.timeout(deadlineMs),
+      });
+      assert.ok(response.ok);
+      return response.json();
+    }
+
+    async function useTarget(page, exercise) {
+      const { port } = debuggerDescriptor;
+      const debuggerUrl = new URL(page.webSocketDebuggerUrl);
+      assert.equal(debuggerUrl.origin, `ws://127.0.0.1:${port}`);
+      assert.match(debuggerUrl.pathname, /^\/devtools\/page\/[a-f0-9-]+$/i);
+      const socket = await openDebugger(debuggerUrl);
+      try {
         return await exercise(socket);
       } finally {
         socket.close();
       }
     }
 
+    if (fillExtension) requireUnregistered(registry);
     registerHost('add', registry, '/ve', '/t', 'REG_SZ', '/d', manifest);
     try {
       return await exercise({
@@ -407,7 +461,10 @@ function useBrowser(host, { executable, name, vendor }, exercise) {
         launchBrowser,
         name,
         pipe,
+        processId: () => browser.pid,
+        targets,
         usePage,
+        useTarget,
       });
     } finally {
       try {
@@ -454,7 +511,10 @@ async function useDesktop(host, args, exercise) {
     const reply = await waitFor(
       () => {
         if (failure) throw failure;
-        if (args[0] !== '--browser-shared-owner') return replies.shift();
+        if (
+          !['--browser-shared-owner', '--browser-fill-owner'].includes(args[0])
+        )
+          return replies.shift();
         const index = replies.findIndex(
           (reply) => reply.kind === kind && reply.peer === peer,
         );

@@ -13,6 +13,7 @@ import {
   fixtureScenarioKey,
   readFixturePreferences,
 } from '../fixture-settings';
+import { installNativeFill } from '../native-fixture/fill';
 import {
   FIXTURE_MATCHES,
   FIXTURE_ORIGIN,
@@ -25,15 +26,21 @@ const scriptId = 'synthetic-fixture-detector';
 export default defineBackground(() => {
   let pending: FillApproval | undefined;
   let sequence = 0;
+  const nativeHost = import.meta.env.PASSWORD_MANAGER_NATIVE_FIXTURE_HOST;
+  const invalidateNative = nativeHost
+    ? installNativeFill(nativeHost, currentLogin)
+    : undefined;
 
   async function canFill() {
     return (
       (await readMode(fixtureAccess)) === 'enabled' &&
-      (await readFixturePreferences()).scenario === 'ready'
+      (nativeHost || (await readFixturePreferences()).scenario === 'ready')
     );
   }
 
-  async function currentLogin(): Promise<FillTarget | undefined> {
+  async function currentLogin(
+    popupWindowId?: number,
+  ): Promise<FillTarget | undefined> {
     if (!(await canFill())) return;
     const [tab] = await browser.tabs.query({
       active: true,
@@ -42,6 +49,7 @@ export default defineBackground(() => {
     if (
       tab?.id === undefined ||
       tab.incognito ||
+      (popupWindowId !== undefined && tab.windowId !== popupWindowId) ||
       !isFixtureLogin(tab.url ?? '')
     )
       return;
@@ -161,14 +169,20 @@ export default defineBackground(() => {
   browser.permissions.onRemoved.addListener(syncRegistration);
   browser.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
-    if (Object.hasOwn(changes, fixtureModeKey)) syncRegistration();
+    if (Object.hasOwn(changes, fixtureModeKey)) {
+      invalidateNative?.();
+      syncRegistration();
+    }
     if (Object.hasOwn(changes, fixtureScenarioKey)) {
       sequence += 1;
       pending = undefined;
     }
   });
   browser.runtime.onMessage.addListener((message, sender, respond) => {
-    if (message?.op === 'fixture:prepare' || message?.op === 'fixture:fill') {
+    if (
+      !nativeHost &&
+      (message?.op === 'fixture:prepare' || message?.op === 'fixture:fill')
+    ) {
       const popupUrl = browser.runtime.getURL('/popup.html');
       if (
         sender.id !== browser.runtime.id ||

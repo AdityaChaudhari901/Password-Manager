@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Synthetic browser enrollment</title>
+    <script type="module" src="./fixture-enrollment/main.ts"></script>
+  </head>
+  <body>
+    <main class="fixture-options enrollment">
+      <header class="popup-heading">
+        <div>
+          <h1>Synthetic browser enrollment</h1>
+          <p>Exchange public certificate chains with the desktop fixture. Compare both SHA-256 fingerprints for each endpoint before approving the connection.</p>
+        </div>
+      </header>
+      <div class="site-actions">
+        <button id="connect" class="primary" type="button">Open connection</button>
+      </div>
+
+      <section class="site-panel" aria-labelledby="adapter-heading">
+        <h2 id="adapter-heading">Browser adapter</h2>
+        <dl>
+          <dt>Leaf fingerprint</dt>
+          <dd id="adapter-leaf">Waiting for a connection</dd>
+          <dt>Issuer fingerprint</dt>
+          <dd id="adapter-issuer">Waiting for a connection</dd>
+        </dl>
+        <label for="adapter-pem">Browser adapter public certificate chain</label>
+        <textarea id="adapter-pem" rows="4" readonly spellcheck="false"></textarea>
+      </section>
+
+      <section class="site-panel" aria-labelledby="service-heading">
+        <h2 id="service-heading">Desktop service</h2>
+        <dl>
+          <dt>Leaf fingerprint</dt>
+          <dd id="service-leaf">Waiting for an import</dd>
+          <dt>Issuer fingerprint</dt>
+          <dd id="service-issuer">Waiting for an import</dd>
+        </dl>
+        <label for="service-pem">Desktop service public certificate chain</label>
+        <textarea id="service-pem" rows="4" maxlength="4096" autocomplete="off" spellcheck="false" disabled></textarea>
+        <div class="site-actions">
+          <button id="import" type="button" disabled>Review desktop certificates</button>
+        </div>
+      </section>
+
+      <div class="site-actions">
+        <button id="approve" class="primary" type="button" disabled>Approve this connection</button>
+        <button id="cancel" type="button" disabled>Cancel connection</button>
+        <button id="status" type="button" disabled>Check vault status</button>
+      </div>
+      <p id="feedback" class="site-notice" role="status">Open a connection to begin.</p>
+    </main>
+  </body>
+</html>
