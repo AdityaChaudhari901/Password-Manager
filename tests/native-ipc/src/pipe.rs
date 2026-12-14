@@ -38,7 +38,7 @@ pub(super) fn new_name() -> String {
     format!("{PIPE_PREFIX}{}", uuid::Uuid::new_v4().simple())
 }
 
-fn validate_name(name: &str) -> io::Result<()> {
+pub(super) fn validate_name(name: &str) -> io::Result<()> {
     if name.strip_prefix(PIPE_PREFIX).is_some_and(|suffix| {
         suffix.len() == 32 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
     }) {

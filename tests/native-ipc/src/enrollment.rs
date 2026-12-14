@@ -1,0 +1,500 @@
+use std::{
+    env,
+    io::{self, BufRead, Read, Write},
+    sync::{Arc, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+use futures_util::future::{Either, select};
+use password_manager_protocol::{
+    EmptyPayload, Operation, Request, Response, Success, SyntheticResult, VERSION, parse_request,
+    parse_response,
+};
+use rustls::{RootCertStore, pki_types::CertificateDer};
+use serde::{Deserialize, Serialize};
+use tokio::{
+    net::windows::named_pipe::{NamedPipeClient, NamedPipeServer},
+    sync::{oneshot, watch},
+    time::{timeout, timeout_at},
+};
+use tokio_rustls::{TlsAcceptor, TlsConnector, client::TlsStream};
+
+use crate::{
+    endpoint::{self, Identity},
+    enrollment_gate::Approval,
+    enrollment_identity::{self, Peer, Role},
+    pipe,
+};
+
+const MAX_CONTROL_BYTES: usize = 6144;
+const LIFETIME: Duration = Duration::from_secs(120);
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Control {
+    Offer {},
+    Import { pem: String },
+    Approve { leaf: String, issuer: String },
+    Ping {},
+    Status {},
+    Cancel {},
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Reply<'a> {
+    Offer {
+        role: Role,
+        pem: String,
+        leaf: &'a str,
+        issuer: &'a str,
+    },
+    Review {
+        role: Role,
+        leaf: &'a str,
+        issuer: &'a str,
+    },
+    Approved,
+    Admitted,
+    Result {
+        result: SyntheticResult,
+    },
+    Denied,
+    Cancelled,
+    Closed,
+}
+
+struct Review {
+    role: Role,
+    local: Peer,
+    peer: Option<Peer>,
+    gate: Arc<Approval>,
+    approved: bool,
+}
+
+impl Review {
+    fn new(role: Role, local: Peer, gate: Arc<Approval>) -> Self {
+        Self {
+            role,
+            local,
+            gate,
+            peer: None,
+            approved: false,
+        }
+    }
+
+    fn peer_role(&self) -> Role {
+        match self.role {
+            Role::Adapter => Role::Service,
+            Role::Service => Role::Adapter,
+        }
+    }
+
+    fn offer(&self) -> Reply<'_> {
+        Reply::Offer {
+            role: self.role,
+            pem: self.local.pem(),
+            leaf: &self.local.leaf_fingerprint,
+            issuer: &self.local.issuer_fingerprint,
+        }
+    }
+
+    fn import(&mut self, pem: &str) -> Reply<'_> {
+        if self.approved {
+            return Reply::Denied;
+        }
+        let role = self.peer_role();
+        self.peer = None;
+        let Ok(peer) = enrollment_identity::import(pem, role) else {
+            return Reply::Denied;
+        };
+        if !self.gate.review(
+            &peer.leaf_fingerprint,
+            &peer.issuer_fingerprint,
+            Instant::now,
+        ) {
+            return Reply::Denied;
+        }
+        let peer = self.peer.insert(peer);
+        Reply::Review {
+            role,
+            leaf: &peer.leaf_fingerprint,
+            issuer: &peer.issuer_fingerprint,
+        }
+    }
+
+    fn approve(&mut self, leaf: &str, issuer: &str) -> bool {
+        if self.approved || self.peer.is_none() || !self.gate.approve(leaf, issuer, Instant::now) {
+            return false;
+        }
+        self.approved = true;
+        true
+    }
+}
+
+pub(super) fn desktop(name: &str) -> io::Result<()> {
+    let deadline = Instant::now() + LIFETIME;
+    let gate = Arc::new(Approval::new(deadline));
+    let (identity, local) = enrollment_identity::generate(Role::Service)?;
+    let runtime = runtime()?;
+    // Reserve the first instance before exposing the desktop offer.
+    let pipe = runtime.block_on(async { pipe::listen(name) })?;
+    let (approved, waiting) = oneshot::channel();
+    let (cancel, mut stopping) = watch::channel(false);
+    let review = Review::new(Role::Service, local, Arc::clone(&gate));
+    thread::spawn(move || {
+        let gate = Arc::clone(&review.gate);
+        let _ = desktop_controls(review, approved, &cancel);
+        gate.revoke();
+    });
+    let outcome = runtime.block_on(async {
+        timeout_at(deadline.into(), async {
+            match select(
+                Box::pin(stopping.changed()),
+                Box::pin(serve(pipe, identity, waiting, &gate)),
+            )
+            .await
+            {
+                Either::Left((_, serving)) => {
+                    drop(serving);
+                    Ok(())
+                }
+                Either::Right((result, _)) => result,
+            }
+        })
+        .await
+    });
+    gate.revoke();
+    if *stopping.borrow() {
+        write_desktop(Reply::Cancelled)?;
+    } else if matches!(outcome, Ok(Err(_))) {
+        write_desktop(Reply::Denied)?;
+    }
+    write_desktop(Reply::Closed)
+}
+
+fn desktop_controls(
+    mut review: Review,
+    approved: oneshot::Sender<Peer>,
+    cancel: &watch::Sender<bool>,
+) -> io::Result<()> {
+    let mut input = io::stdin().lock();
+    let mut approved = Some(approved);
+    while let Some(command) = read_desktop(&mut input)? {
+        match command {
+            Control::Offer {} => write_desktop(review.offer())?,
+            Control::Import { pem } => write_desktop(review.import(&pem))?,
+            Control::Approve { leaf, issuer } if review.approve(&leaf, &issuer) => {
+                let sender = approved.take().ok_or(io::ErrorKind::InvalidData)?;
+                let peer = review.peer.take().ok_or(io::ErrorKind::InvalidData)?;
+                write_desktop(Reply::Approved)?;
+                sender.send(peer).map_err(|_| io::ErrorKind::BrokenPipe)?;
+            }
+            Control::Cancel {} => {
+                cancel.send_replace(true);
+                review.gate.revoke();
+                return Ok(());
+            }
+            _ => write_desktop(Reply::Denied)?,
+        }
+    }
+    Ok(())
+}
+
+async fn serve(
+    pipe: NamedPipeServer,
+    identity: Identity,
+    verified: oneshot::Receiver<Peer>,
+    gate: &Approval,
+) -> io::Result<()> {
+    let Ok(peer) = verified.await else {
+        return Ok(());
+    };
+    let config = endpoint::server_config(roots(&peer)?, identity)?;
+    pipe::accept(&pipe).await?;
+    let mut stream = timeout(
+        endpoint::HANDSHAKE_LIMIT,
+        TlsAcceptor::from(Arc::new(config)).accept(pipe),
+    )
+    .await??;
+    require_peer(stream.get_ref().1.peer_certificates(), &peer, gate)?;
+    write_desktop(Reply::Admitted)?;
+
+    loop {
+        let body = match endpoint::read_frame(&mut stream).await {
+            Ok(Some(body)) => body,
+            Ok(None) => return Ok(()),
+            Err(error) if endpoint::closed(&error) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let request = parse_request(&body).map_err(invalid)?;
+        if !gate.active(Instant::now) {
+            return Ok(());
+        }
+        let result = match request.op {
+            Operation::Ping => SyntheticResult::Pong,
+            Operation::Status => SyntheticResult::Synthetic,
+        };
+        let reply = Success {
+            version: VERSION,
+            id: request.id,
+            ok: true,
+            result,
+        };
+        let body = serde_json::to_vec(&reply).map_err(invalid)?;
+        endpoint::write_frame(&mut stream, &body).await?;
+    }
+}
+
+pub(super) fn adapter(origin: &str) -> io::Result<()> {
+    let expected = env::var("PASSWORD_MANAGER_FIXTURE_ORIGIN").map_err(invalid)?;
+    if !valid_extension_origin(origin) || origin != expected {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let name = env::var("PASSWORD_MANAGER_FIXTURE_PIPE").map_err(invalid)?;
+    pipe::validate_name(&name)?;
+    let deadline = Instant::now() + LIFETIME;
+    let gate = Arc::new(Approval::new(deadline));
+    let (identity, local) = enrollment_identity::generate(Role::Adapter)?;
+    let mut identity = Some(identity);
+    let mut review = Review::new(Role::Adapter, local, Arc::clone(&gate));
+    let runtime = runtime()?;
+    let (send, commands) = mpsc::sync_channel(1);
+    let (input_closed, mut stopping) = watch::channel(());
+    let input_gate = Arc::clone(&gate);
+    thread::spawn(move || {
+        let mut input = io::stdin().lock();
+        while let Ok(Some(command)) = read_native(&mut input) {
+            if send.send(command).is_err() {
+                break;
+            }
+        }
+        input_gate.revoke();
+        drop(input_closed);
+    });
+
+    let mut stream = None;
+    let mut output = io::stdout().lock();
+    while let Ok(command) =
+        commands.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let reply = match command {
+            Control::Offer {} => review.offer(),
+            Control::Import { pem } => review.import(&pem),
+            Control::Approve { leaf, issuer } if review.approve(&leaf, &issuer) => Reply::Approved,
+            Control::Cancel {} => {
+                gate.revoke();
+                drop(stream.take());
+                return write_native(&mut output, Reply::Cancelled);
+            }
+            operation @ (Control::Ping {} | Control::Status {}) if review.approved => {
+                let peer = review.peer.as_ref().ok_or(io::ErrorKind::InvalidData)?;
+                let request = if matches!(operation, Control::Ping {}) {
+                    Operation::Ping
+                } else {
+                    Operation::Status
+                };
+                let outcome = runtime.block_on(async {
+                    let exchanging = timeout_at(deadline.into(), async {
+                        if stream.is_none() {
+                            let adapter_identity =
+                                identity.take().ok_or(io::ErrorKind::InvalidData)?;
+                            stream = Some(connect(&name, adapter_identity, peer, &gate).await?);
+                        }
+                        exchange(
+                            stream.as_mut().ok_or(io::ErrorKind::NotConnected)?,
+                            request,
+                            &gate,
+                        )
+                        .await
+                    });
+                    match select(Box::pin(stopping.changed()), Box::pin(exchanging)).await {
+                        Either::Left(_) => None,
+                        Either::Right((result, _)) => Some(result),
+                    }
+                });
+                match outcome {
+                    Some(Ok(Ok(result))) => Reply::Result { result },
+                    None => break,
+                    _ => {
+                        gate.revoke();
+                        drop(stream.take());
+                        return write_native(&mut output, Reply::Denied);
+                    }
+                }
+            }
+            _ => Reply::Denied,
+        };
+        write_native(&mut output, reply)?;
+    }
+    gate.revoke();
+    Ok(())
+}
+
+async fn connect(
+    name: &str,
+    identity: Identity,
+    peer: &Peer,
+    gate: &Approval,
+) -> io::Result<TlsStream<NamedPipeClient>> {
+    let config = endpoint::client_config(roots(peer)?, Some(identity))?;
+    let address = endpoint::SERVER_NAME.try_into().map_err(invalid)?;
+    let pipe = pipe::connect(name)?;
+    let stream = timeout(
+        endpoint::HANDSHAKE_LIMIT,
+        TlsConnector::from(Arc::new(config)).connect(address, pipe),
+    )
+    .await??;
+    require_peer(stream.get_ref().1.peer_certificates(), peer, gate)?;
+    Ok(stream)
+}
+
+async fn exchange(
+    stream: &mut TlsStream<NamedPipeClient>,
+    op: Operation,
+    gate: &Approval,
+) -> io::Result<SyntheticResult> {
+    let (id, ping) = match op {
+        Operation::Ping => ("enrollment-ping", true),
+        Operation::Status => ("enrollment-status", false),
+    };
+    let request = Request {
+        version: VERSION,
+        id: id.into(),
+        op,
+        payload: EmptyPayload {},
+    };
+    let body = serde_json::to_vec(&request).map_err(invalid)?;
+    if !gate.active(Instant::now) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    endpoint::write_frame(stream, &body).await?;
+    let response = endpoint::read_frame(stream)
+        .await?
+        .ok_or(io::ErrorKind::UnexpectedEof)?;
+    if !gate.active(Instant::now) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    match parse_response(&response) {
+        Ok(Response::Success(reply))
+            if reply.id == id
+                && matches!(
+                    (ping, &reply.result),
+                    (true, SyntheticResult::Pong) | (false, SyntheticResult::Synthetic)
+                ) =>
+        {
+            Ok(reply.result)
+        }
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+fn roots(peer: &Peer) -> io::Result<RootCertStore> {
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(peer.issuer.clone()))
+        .map_err(invalid)?;
+    Ok(roots)
+}
+
+fn require_peer(
+    presented: Option<&[CertificateDer<'_>]>,
+    peer: &Peer,
+    gate: &Approval,
+) -> io::Result<()> {
+    if !endpoint::matches_peer(presented, &peer.leaf)
+        || !gate.consume(
+            &peer.leaf_fingerprint,
+            &peer.issuer_fingerprint,
+            Instant::now,
+        )
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+fn runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+
+fn valid_extension_origin(origin: &str) -> bool {
+    origin
+        .strip_prefix("chrome-extension://")
+        .and_then(|value| value.strip_suffix('/'))
+        .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| (b'a'..=b'p').contains(&byte)))
+}
+
+fn read_native(input: &mut impl Read) -> io::Result<Option<Control>> {
+    let mut prefix = [0; 4];
+    match input.read_exact(&mut prefix[..1]) {
+        Ok(()) => input.read_exact(&mut prefix[1..])?,
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let length = u32::from_ne_bytes(prefix) as usize;
+    if !(1..=MAX_CONTROL_BYTES).contains(&length) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut body = vec![0; length];
+    input.read_exact(&mut body)?;
+    serde_json::from_slice(&body).map(Some).map_err(invalid)
+}
+
+fn write_native(output: &mut impl Write, reply: Reply<'_>) -> io::Result<()> {
+    let body = serde_json::to_vec(&reply).map_err(invalid)?;
+    if body.len() > MAX_CONTROL_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    output.write_all(&(body.len() as u32).to_ne_bytes())?;
+    output.write_all(&body)?;
+    output.flush()
+}
+
+fn read_desktop(input: &mut impl BufRead) -> io::Result<Option<Control>> {
+    let mut body = Vec::new();
+    input
+        .take((MAX_CONTROL_BYTES + 1) as u64)
+        .read_until(b'\n', &mut body)?;
+    if body.is_empty() {
+        return Ok(None);
+    }
+    if body.len() > MAX_CONTROL_BYTES || body.last() != Some(&b'\n') {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    serde_json::from_slice(&body).map(Some).map_err(invalid)
+}
+
+fn write_desktop(reply: Reply<'_>) -> io::Result<()> {
+    let mut output = io::stdout().lock();
+    serde_json::to_writer(&mut output, &reply).map_err(invalid)?;
+    output.write_all(b"\n")?;
+    output.flush()
+}
+
+fn invalid(_: impl Sized) -> io::Error {
+    io::ErrorKind::InvalidData.into()
+}
+
+pub(super) fn checks() -> io::Result<()> {
+    crate::enrollment_gate::checks()?;
+    enrollment_identity::checks()?;
+    let prefix = (MAX_CONTROL_BYTES as u32 + 1).to_ne_bytes();
+    let mut overlong = prefix.as_slice();
+    assert!(read_native(&mut overlong).is_err());
+    assert!(read_desktop(&mut b"{\"op\":\"offer\"}".as_slice()).is_err());
+    assert!(read_desktop(&mut b"{\"op\":\"offer\",\"path\":\"other\"}\n".as_slice()).is_err());
+    assert!(valid_extension_origin(
+        "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
+    ));
+    assert!(!valid_extension_origin(
+        "chrome-extension://abcdefghijklmnopabcdefghijklmnop/user"
+    ));
+    Ok(())
+}

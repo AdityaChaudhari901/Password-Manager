@@ -31,7 +31,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::pipe;
 
 pub(super) const SERVER_NAME: &str = "vault-fixture.invalid";
-const HANDSHAKE_LIMIT: Duration = Duration::from_secs(3);
+pub(super) const HANDSHAKE_LIMIT: Duration = Duration::from_secs(3);
 const IO_LIMIT: Duration = Duration::from_secs(5);
 const MAX_CONTROL_BYTES: usize = 16 * 1024;
 
@@ -132,23 +132,9 @@ pub(super) async fn check_revocation_priority() -> io::Result<()> {
 }
 
 async fn server(setup: &mut Setup, revoked: watch::Receiver<bool>) -> io::Result<&'static str> {
-    let provider = fixture_provider();
-    let verifier = WebPkiClientVerifier::builder_with_provider(
-        Arc::new(setup.roots()?),
-        Arc::clone(&provider),
-    )
-    .build()
-    .map_err(invalid)?;
+    let roots = setup.roots()?;
     let identity = setup.identity.take().ok_or(io::ErrorKind::InvalidData)?;
-    let (chain, key) = identity.into_tls();
-    let mut config = ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&TLS13])
-        .map_err(invalid)?
-        .with_client_cert_verifier(verifier)
-        .with_single_cert(chain, key)
-        .map_err(invalid)?;
-    config.send_tls13_tickets = 0;
-    config.max_early_data_size = 0;
+    let config = server_config(roots, identity)?;
     let pipe = pipe::listen(&setup.pipe)?;
     emit("listening")?;
     match timeout(IO_LIMIT, pipe::accept(&pipe)).await {
@@ -205,19 +191,7 @@ async fn server(setup: &mut Setup, revoked: watch::Receiver<bool>) -> io::Result
 }
 
 async fn client(setup: &mut Setup, hold: bool) -> io::Result<&'static str> {
-    let config = ClientConfig::builder_with_provider(fixture_provider())
-        .with_protocol_versions(&[&TLS13])
-        .map_err(invalid)?
-        .with_root_certificates(setup.roots()?);
-    let mut config = match setup.identity.take() {
-        Some(identity) => {
-            let (chain, key) = identity.into_tls();
-            config.with_client_auth_cert(chain, key).map_err(invalid)?
-        }
-        None => config.with_no_client_auth(),
-    };
-    config.resumption = Resumption::disabled();
-    config.enable_early_data = false;
+    let config = client_config(setup.roots()?, setup.identity.take())?;
     let address = SERVER_NAME.try_into().map_err(invalid)?;
     let pipe = pipe::connect(&setup.pipe)?;
     let mut stream = match timeout(
@@ -280,7 +254,9 @@ async fn exchange(stream: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> io::Res
     Ok(())
 }
 
-async fn read_frame(input: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Vec<u8>>> {
+pub(super) async fn read_frame(
+    input: &mut (impl AsyncRead + Unpin),
+) -> io::Result<Option<Vec<u8>>> {
     let mut prefix = [0; 4];
     if input.read(&mut prefix[..1]).await? == 0 {
         return Ok(None);
@@ -292,7 +268,10 @@ async fn read_frame(input: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<V
     Ok(Some(body))
 }
 
-async fn write_frame(output: &mut (impl AsyncWrite + Unpin), body: &[u8]) -> io::Result<()> {
+pub(super) async fn write_frame(
+    output: &mut (impl AsyncWrite + Unpin),
+    body: &[u8],
+) -> io::Result<()> {
     let mut frame = Vec::new();
     native_frame::write(&mut frame, body)?;
     output.write_all(&frame).await?;
@@ -307,13 +286,13 @@ impl Identity {
     }
 }
 
-fn matches_peer(presented: Option<&[CertificateDer<'_>]>, expected: &[u8]) -> bool {
+pub(super) fn matches_peer(presented: Option<&[CertificateDer<'_>]>, expected: &[u8]) -> bool {
     presented
         .and_then(|chain| chain.first())
         .is_some_and(|certificate| certificate.as_ref() == expected)
 }
 
-fn fixture_provider() -> Arc<CryptoProvider> {
+pub(super) fn fixture_provider() -> Arc<CryptoProvider> {
     #[allow(
         deprecated,
         reason = "Ring is the classical provider chosen for this disposable fixture"
@@ -322,11 +301,49 @@ fn fixture_provider() -> Arc<CryptoProvider> {
     Arc::new(provider)
 }
 
-fn closed(error: &io::Error) -> bool {
+pub(super) fn closed(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
     )
+}
+
+pub(super) fn server_config(roots: RootCertStore, identity: Identity) -> io::Result<ServerConfig> {
+    let provider = fixture_provider();
+    let verifier =
+        WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
+            .build()
+            .map_err(invalid)?;
+    let (chain, key) = identity.into_tls();
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&TLS13])
+        .map_err(invalid)?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(chain, key)
+        .map_err(invalid)?;
+    config.send_tls13_tickets = 0;
+    config.max_early_data_size = 0;
+    Ok(config)
+}
+
+pub(super) fn client_config(
+    roots: RootCertStore,
+    identity: Option<Identity>,
+) -> io::Result<ClientConfig> {
+    let config = ClientConfig::builder_with_provider(fixture_provider())
+        .with_protocol_versions(&[&TLS13])
+        .map_err(invalid)?
+        .with_root_certificates(roots);
+    let mut config = match identity {
+        Some(identity) => {
+            let (chain, key) = identity.into_tls();
+            config.with_client_auth_cert(chain, key).map_err(invalid)?
+        }
+        None => config.with_no_client_auth(),
+    };
+    config.resumption = Resumption::disabled();
+    config.enable_early_data = false;
+    Ok(config)
 }
 
 fn invalid(_: impl Sized) -> io::Error {

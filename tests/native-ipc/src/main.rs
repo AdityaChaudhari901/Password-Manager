@@ -1,6 +1,12 @@
 #[cfg(windows)]
 mod endpoint;
 #[cfg(windows)]
+mod enrollment;
+#[cfg(windows)]
+mod enrollment_gate;
+#[cfg(windows)]
+mod enrollment_identity;
+#[cfg(windows)]
 mod pipe;
 #[cfg(windows)]
 mod scenarios;
@@ -8,14 +14,27 @@ mod scenarios;
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
     let mut args = std::env::args().skip(1);
-    let child = args.next().as_deref() == Some("--native-ipc-child");
-    let result = if child {
-        args.next()
+    let first = args.next();
+    let child = matches!(
+        first.as_deref(),
+        Some("--native-ipc-child" | "--browser-enrollment-desktop")
+    ) || first
+        .as_deref()
+        .is_some_and(|role| role.starts_with("chrome-extension://"));
+    let result = match first.as_deref() {
+        Some("--browser-enrollment-desktop") => args
+            .next()
+            .ok_or(std::io::ErrorKind::InvalidInput.into())
+            .and_then(|name| enrollment::desktop(&name)),
+        Some(origin) if origin.starts_with("chrome-extension://") => enrollment::adapter(origin),
+        Some("--native-ipc-child") => args
+            .next()
             .filter(|role| matches!(role.as_str(), "server" | "client" | "hold"))
             .ok_or(std::io::ErrorKind::InvalidInput.into())
-            .and_then(|role| endpoint::child(&role))
-    } else {
-        pipe_checks().and_then(|()| scenarios::run())
+            .and_then(|role| endpoint::child(&role)),
+        _ => enrollment::checks()
+            .and_then(|()| pipe_checks())
+            .and_then(|()| scenarios::run()),
     };
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,

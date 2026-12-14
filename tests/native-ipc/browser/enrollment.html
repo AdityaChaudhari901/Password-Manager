@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Synthetic browser enrollment</title>
+    <link rel="stylesheet" href="enrollment.css" />
+    <script defer src="enrollment.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1>Synthetic browser enrollment</h1>
+      <p>Exchange the public certificate chains with the desktop fixture. Compare both SHA-256 fingerprints for each endpoint before approving this connection.</p>
+      <button id="connect" type="button">Open connection</button>
+
+      <section aria-labelledby="adapter-heading">
+        <h2 id="adapter-heading">Browser adapter</h2>
+        <dl>
+          <dt>Leaf fingerprint</dt>
+          <dd id="adapter-leaf">Waiting for a connection</dd>
+          <dt>Issuer fingerprint</dt>
+          <dd id="adapter-issuer">Waiting for a connection</dd>
+        </dl>
+        <label for="adapter-pem">Browser adapter public certificate chain</label>
+        <textarea id="adapter-pem" rows="4" readonly spellcheck="false"></textarea>
+      </section>
+
+      <section aria-labelledby="service-heading">
+        <h2 id="service-heading">Desktop service</h2>
+        <dl>
+          <dt>Leaf fingerprint</dt>
+          <dd id="service-leaf">Waiting for an import</dd>
+          <dt>Issuer fingerprint</dt>
+          <dd id="service-issuer">Waiting for an import</dd>
+        </dl>
+        <label for="service-pem">Desktop service public certificate chain</label>
+        <textarea id="service-pem" rows="4" maxlength="4096" autocomplete="off" spellcheck="false" disabled></textarea>
+        <button id="import" type="button" disabled>Review desktop certificates</button>
+      </section>
+
+      <div class="actions">
+        <button id="approve" type="button" disabled>Approve this connection</button>
+        <button id="cancel" type="button" disabled>Cancel connection</button>
+      </div>
+      <p id="feedback" role="status">Open a connection to begin.</p>
+      <div class="actions">
+        <button id="ping" type="button" disabled>Send test ping</button>
+        <button id="status" type="button" disabled>Request test status</button>
+      </div>
+    </main>
+  </body>
+</html>

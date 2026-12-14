@@ -629,7 +629,7 @@ Cargo’s HTTPS transfers initially timed out. The official archives were retrie
 
 ## M3.2 — Browser enrollment review and Edge lifecycle
 
-**Status** — Edge lifecycle verified on Windows x64 with Edge 159.0.4402.55. A synthetic enrollment demonstration is ready for review. The proposal uses one approval per live port, with both trusted windows confirming locally computed fingerprints for the short-lived leaf and issuer certificates. Restart, disconnect and updates require a fresh approval. Persistent trust requires a signing principal and protected enrollment records that have their own review. [Proposed browser enrollment](NATIVE_IPC.md#proposed-m32-browser-enrollment)
+**Status** — Edge lifecycle verified on Windows x64 with Edge 159.0.4402.55. This review proposed one approval per live port, with both trusted windows confirming locally computed fingerprints for the short-lived leaf and issuer certificates. Restart, disconnect and updates require a fresh approval. Persistent trust requires a signing principal and protected enrollment records that have their own review. [Browser enrollment contract](NATIVE_IPC.md#approved-m32-synthetic-browser-enrollment)
 
 | Check | Observed result |
 | --- | --- |
@@ -640,3 +640,23 @@ Cargo’s HTTPS transfers initially timed out. The official archives were retrie
 Read-only Chrome setup review found branded Chrome 159.0.8154.59 and no Chrome for Testing binary in the checked locations. Google removed the Edge harness's unpacked-extension flag from branded Chrome. Chrome runtime evidence needs its own disposable setup. The proposal review added exact issuer approval, certificate role checks, a single-use admission gate, and race tests. The Edge harness targets the browser-specific debugger path from the disposable profile when closing it. [Chrome extension loading announcement](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY/m/S0ET5wPjCAAJ)
 
 **Next task — Implement the approved synthetic browser enrollment scope once reviewed.** Exercise both trusted windows and fresh approval after disconnect, restart or update. Chrome enrollment and extension update remain unverified by the Edge lifecycle check.
+
+## M3.2 — Synthetic browser enrollment
+
+**Status** — Verified on Windows x64 in Edge 159.0.4402.55 and Chrome for Testing 159.0.8154.59. Production IPC review remains open.
+
+The owner approved the disposable browser demonstration. The extension fixture page and the native console require separate confirmation of locally computed SHA-256 leaf and issuer fingerprints. Both sides verify the approved role and TLS peer, consume one admission for the live connection, and permit only synthetic `ping` and `status`. Each pending or active connection has a two-minute lifetime. The production desktop, WXT extension and SQLCipher owner are outside this fixture. [Browser enrollment contract](NATIVE_IPC.md#approved-m32-synthetic-browser-enrollment)
+
+| Check | Observed result |
+| --- | --- |
+| Initial `cargo test -p native-ipc-fixture --offline` and targeted regressions | The test-first build failed because the enrollment module was unavailable. The integrated negative checks then caught unknown fields on empty controls and certificates with no explicit role. The parser and import validation were tightened. |
+| `cargo test -p native-ipc-fixture -p password-manager-protocol -p native-messaging-probe --offline --locked -- --nocapture` | Exit 0 after the fixes. The Windows transport fixture accepted both synthetic requests with approved identities. It denied malformed and oversized controls, malformed certificate chains, omitted or dual certificate roles, mismatched issuers, substituted leaves and stale trust. The approval gate denied expired and cancelled reviews and admitted exactly one of two concurrent attempts. All nine protocol and probe tests passed. |
+| `cargo fmt --all -- --check`, focused `cargo clippy --all-targets --offline --locked -- -D warnings`, and `cargo tree -p desktop --edges normal --offline --locked` | Exit 0. The desktop's normal dependency tree excluded the fixture and its TLS packages. |
+| `pnpm lint` and `pnpm test` | Both exited 0. All 26 JavaScript tests passed. |
+| `node --check` on `edge.mjs` and `enrollment.js`, and `git diff --check` | All exited 0. |
+| `node tests/native-ipc/browser/edge.mjs <transport executable>` | Edge 159.0.4402.55 exited 0. Trusted Space activation confirmed the page approval. A scripted click, missing agreement, malformed and swapped chains, a replacement port under the same desktop approval, stale approval after restart with fixture version 1.1, and post-revocation requests received zero application replies. Approved connections returned `pong` and `synthetic`. Cancellation, navigation and browser shutdown closed the corresponding connections. |
+| Same browser harness with `PASSWORD_MANAGER_CHROME_FOR_TESTING` | Chrome for Testing 159.0.8154.59 exited 0 with the same positive and negative checks. The first launch failed on an incomplete extraction with Windows SideBySide event 33. Re-extracting all 305 entries from Google's pinned archive resolved it. [Official build directory](https://googlechromelabs.github.io/chrome-for-testing/) |
+
+Initial runtime checks exposed a timer created before the Tokio runtime was entered and an Edge keyboard sequence that sent key events without activating the control. The desktop now creates its timer inside the runtime, and the test uses Space to activate focused buttons. Restart testing changes the unpacked fixture's manifest from 1.0 to 1.1 before relaunching the same disposable profile. Signed extension installation and in-place update delivery require separate verification.
+
+**Next task — Continue M3.2 production IPC review.** Establish how the installed adapter and service prove their identities, how trust survives authorized updates and revocation, and how both browsers share the existing vault owner's lock state. This review gates persistent enrollment and vault integration.
