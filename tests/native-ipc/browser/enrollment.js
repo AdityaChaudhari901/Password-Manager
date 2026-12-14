@@ -91,6 +91,8 @@
     } else if (operation === 'cancel' && message?.kind === 'cancelled') {
       clearConnection();
       record('cancelled', 'Connection cancelled.');
+    } else if (operation === 'status' && message?.kind === 'locked') {
+      record('locked', 'The synthetic vault is locked. Unlock it in the desktop fixture.');
     } else if (operation && message?.kind === 'denied') {
       record('denied', operation === 'import'
         ? 'Certificate chain rejected. Check the desktop chain and try again.'

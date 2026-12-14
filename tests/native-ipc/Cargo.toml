@@ -14,12 +14,14 @@ harness = false
 base64 = "=0.23.1"
 futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
 password-manager-protocol = { path = "../../crates/protocol" }
+password-manager-vault-core = { path = "../../crates/vault-core" }
 rcgen = { version = "=0.14.12", default-features = false, features = ["ring", "zeroize"] }
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std"] }
 rustls-webpki = { version = "=0.103.17", default-features = false }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.157"
 sha2 = "=0.11.3"
+tempfile = "=3.27.0"
 time = "=0.3.55"
 tokio = { version = "=1.54.1", features = ["io-util", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }

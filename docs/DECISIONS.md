@@ -108,6 +108,10 @@ The owner approved the browser-connected synthetic enrollment demonstration. Reu
 
 The fixture references three already locked packages directly as Windows dev dependencies. Base64 0.23.1 (MIT or Apache-2.0) reads and writes PEM, SHA-2 0.11.3 (MIT or Apache-2.0) computes the public fingerprints, and rustls-webpki 0.103.17 (ISC) verifies the exact role at import using the existing TLS provider. [Base64](https://docs.rs/crate/base64/0.23.1) · [SHA-2](https://docs.rs/crate/sha2/0.11.3) · [rustls-webpki](https://docs.rs/crate/rustls-webpki/0.103.17)
 
+## M3.2 — Shared owner fixture
+
+The owner approved the synthetic two-browser fixture. Use one existing `PrimaryVault` on a disposable encrypted root. An isolated native console drives the owner, and two independently approved ports retain the existing TLS 1.3 and certificate checks. The fixture alone returns the existing `VAULT_LOCKED` envelope for an authenticated status request. Global invalidation retires both ports. Peer revocation retires only the affected port. Check the current owner admission at bounded reply handoff and keep pipe I/O outside the owner lock. Use the workspace vault crate and the already locked `tempfile` crate as Windows fixture dev dependencies. [Approved scope](NATIVE_IPC.md#approved-two-browser-synthetic-owner-fixture)
+
 ## Dependency and license policy
 
 - For each new or upgraded dependency, record its purpose, upstream source, pinned version and license in the change review. Inspect transitive additions, enabled features, install/build scripts, native binaries and network behavior. Prefer an existing dependency or platform API when it meets the same requirements.

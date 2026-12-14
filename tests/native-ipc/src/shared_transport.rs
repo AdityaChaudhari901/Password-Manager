@@ -1,0 +1,480 @@
+use std::{
+    io,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use futures_util::future::{Either, select};
+use password_manager_protocol::{
+    ErrorCode, ErrorDetail, Failure, Operation, Request, Response, Success, SyntheticResult,
+    VERSION, parse_request,
+};
+use password_manager_vault_core::{PrimaryVaultStatus, SystemEvent};
+use serde::{Deserialize, Serialize};
+use tokio::{
+    io::AsyncReadExt,
+    net::windows::named_pipe::NamedPipeServer,
+    sync::{Notify, mpsc, oneshot, watch},
+    task::JoinHandle,
+    time::{interval, timeout_at},
+};
+
+use crate::{
+    endpoint::{self, Identity},
+    enrollment::{self, LIFETIME, Reply, Review},
+    enrollment_gate::Approval,
+    enrollment_identity::{self, Peer, Role},
+    pipe,
+    shared_vault::SharedVault,
+};
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Browser {
+    Edge,
+    Chrome,
+}
+
+impl Browser {
+    fn index(self) -> usize {
+        match self {
+            Self::Edge => 0,
+            Self::Chrome => 1,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Control {
+    Offer {
+        peer: Browser,
+    },
+    Import {
+        peer: Browser,
+        pem: String,
+    },
+    Approve {
+        peer: Browser,
+        leaf: String,
+        issuer: String,
+    },
+    Revoke {
+        peer: Browser,
+    },
+    PauseReply {
+        peer: Browser,
+    },
+    ResumeReply {
+        peer: Browser,
+    },
+    Unlock {},
+    Lock {},
+    SessionLock {},
+    SessionUnlock {},
+    Suspend {},
+    Resume {},
+    CheckLease {},
+    Stop {},
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum OwnerReply {
+    Ready { instance: String },
+    Armed { peer: Browser },
+    Paused { peer: Browser },
+    Released { peer: Browser },
+    Revoked { peer: Browser },
+    Denied,
+    Unlocked,
+    Locked,
+    SessionLocked,
+    SessionUnlocked,
+    Suspended,
+    Resumed,
+    LeaseHeld,
+    Stopped,
+}
+
+#[derive(Serialize)]
+struct PeerReply<'a> {
+    peer: Browser,
+    #[serde(flatten)]
+    reply: Reply<'a>,
+}
+
+struct Port {
+    name: String,
+    session: Option<Session>,
+}
+
+struct Session {
+    review: Review,
+    state: Arc<Admission>,
+    approved: Option<oneshot::Sender<Peer>>,
+    stop: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
+
+struct Admission {
+    gate: Arc<Approval>,
+    pause_reply: AtomicBool,
+    waiting: AtomicBool,
+    resume: Notify,
+}
+
+struct Owner {
+    vault: SharedVault,
+    unlocked: AtomicBool,
+}
+
+pub(super) fn owner(mut args: impl Iterator<Item = String>) -> io::Result<()> {
+    let root = args.next().ok_or(io::ErrorKind::InvalidInput)?;
+    let edge = args.next().ok_or(io::ErrorKind::InvalidInput)?;
+    let chrome = args.next().ok_or(io::ErrorKind::InvalidInput)?;
+    if args.next().is_some() || edge.eq_ignore_ascii_case(&chrome) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    pipe::validate_name(&edge)?;
+    pipe::validate_name(&chrome)?;
+    let owner = Arc::new(Owner {
+        vault: SharedVault::open(Path::new(&root))?,
+        unlocked: AtomicBool::new(false),
+    });
+    let (send, mut controls) = mpsc::channel(1);
+    thread::spawn(move || {
+        let mut input = io::stdin().lock();
+        loop {
+            match enrollment::read_console(&mut input) {
+                Ok(Some(message)) => {
+                    if send.blocking_send(Ok(message)).is_err() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    let _ = send.blocking_send(Err(error));
+                    break;
+                }
+                Ok(None) => break,
+            }
+        }
+    });
+
+    enrollment::runtime()?.block_on(async move {
+        let mut ports = [edge, chrome].map(|name| Port {
+            name,
+            session: None,
+        });
+        let mut clock = interval(Duration::from_millis(50));
+        enrollment::write_console(&OwnerReply::Ready {
+            instance: uuid::Uuid::new_v4().to_string(),
+        })?;
+        let failure = loop {
+            let command = select(Box::pin(controls.recv()), Box::pin(clock.tick())).await;
+            if owner.unlocked.load(Ordering::Acquire)
+                && owner.vault.status() != PrimaryVaultStatus::Unlocked
+            {
+                retire_all(&owner, &ports);
+            }
+            match command {
+                Either::Left((Some(Ok(Control::Stop {})) | None, _)) => break None,
+                Either::Left((Some(Err(error)), _)) => break Some(error),
+                Either::Left((Some(Ok(command)), _)) => apply(command, &owner, &mut ports)?,
+                Either::Right(_) => (),
+            }
+        };
+        owner.vault.lock();
+        retire_all(&owner, &ports);
+        for session in ports.into_iter().filter_map(|port| port.session) {
+            session.task.await.map_err(io::Error::other)?;
+        }
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        enrollment::write_console(&OwnerReply::Stopped)
+    })
+}
+
+fn retire_all(owner: &Owner, ports: &[Port; 2]) {
+    owner.unlocked.store(false, Ordering::Release);
+    for session in ports.iter().filter_map(|port| port.session.as_ref()) {
+        session.retire();
+    }
+}
+
+fn apply(command: Control, owner: &Arc<Owner>, ports: &mut [Port; 2]) -> io::Result<()> {
+    let reply = match command {
+        Control::Offer { peer } => return ports[peer.index()].offer(peer, Arc::clone(owner)),
+        Control::Import { peer, pem } => {
+            return match ports[peer.index()].current() {
+                Some(session) => send_peer(peer, session.review.import(&pem)),
+                None => send_peer(peer, Reply::Denied),
+            };
+        }
+        Control::Approve { peer, leaf, issuer } => {
+            return match ports[peer.index()].current() {
+                Some(session) => session.approve(peer, &leaf, &issuer),
+                None => send_peer(peer, Reply::Denied),
+            };
+        }
+        Control::Revoke { peer } => {
+            return match ports[peer.index()].current() {
+                Some(session) => {
+                    session.retire();
+                    enrollment::write_console(&OwnerReply::Revoked { peer })
+                }
+                None => send_peer(peer, Reply::Denied),
+            };
+        }
+        Control::PauseReply { peer } => {
+            return match ports[peer.index()].current() {
+                Some(session)
+                    if session.state.gate.active(Instant::now)
+                        && !session.state.waiting.load(Ordering::Acquire) =>
+                {
+                    session.state.pause_reply.store(true, Ordering::Release);
+                    enrollment::write_console(&OwnerReply::Armed { peer })
+                }
+                _ => send_peer(peer, Reply::Denied),
+            };
+        }
+        Control::ResumeReply { peer } => {
+            return match ports[peer.index()].current() {
+                Some(session)
+                    if session.state.gate.active(Instant::now)
+                        && session.state.waiting.swap(false, Ordering::AcqRel) =>
+                {
+                    session.state.resume.notify_one();
+                    enrollment::write_console(&OwnerReply::Released { peer })
+                }
+                _ => send_peer(peer, Reply::Denied),
+            };
+        }
+        Control::Unlock {} if owner.vault.unlock().is_ok() => {
+            owner.unlocked.store(true, Ordering::Release);
+            OwnerReply::Unlocked
+        }
+        Control::Lock {} => {
+            owner.vault.lock();
+            retire_all(owner, ports);
+            OwnerReply::Locked
+        }
+        Control::CheckLease {} if owner.vault.single_owner() => OwnerReply::LeaseHeld,
+        Control::SessionLock {} => lifecycle(
+            owner,
+            ports,
+            SystemEvent::SessionLocked,
+            OwnerReply::SessionLocked,
+        ),
+        Control::SessionUnlock {} => lifecycle(
+            owner,
+            ports,
+            SystemEvent::SessionUnlocked,
+            OwnerReply::SessionUnlocked,
+        ),
+        Control::Suspend {} => lifecycle(owner, ports, SystemEvent::Suspend, OwnerReply::Suspended),
+        Control::Resume {} => lifecycle(owner, ports, SystemEvent::Resume, OwnerReply::Resumed),
+        _ => OwnerReply::Denied,
+    };
+    enrollment::write_console(&reply)
+}
+
+fn lifecycle(
+    owner: &Owner,
+    ports: &[Port; 2],
+    event: SystemEvent,
+    reply: OwnerReply,
+) -> OwnerReply {
+    owner.vault.event(event);
+    retire_all(owner, ports);
+    reply
+}
+
+impl Port {
+    fn offer(&mut self, peer: Browser, owner: Arc<Owner>) -> io::Result<()> {
+        if let Some(session) = &self.session
+            && !session.task.is_finished()
+        {
+            return if *session.stop.borrow() {
+                send_peer(peer, Reply::Denied)
+            } else {
+                send_peer(peer, session.review.offer())
+            };
+        }
+        let Ok(session) =
+            pipe::listen(&self.name).and_then(|pipe| Session::start(peer, pipe, owner))
+        else {
+            return send_peer(peer, Reply::Denied);
+        };
+        send_peer(peer, session.review.offer())?;
+        self.session = Some(session);
+        Ok(())
+    }
+
+    fn current(&mut self) -> Option<&mut Session> {
+        self.session
+            .as_mut()
+            .filter(|session| !session.task.is_finished() && !*session.stop.borrow())
+    }
+}
+
+impl Session {
+    fn start(peer: Browser, pipe: NamedPipeServer, owner: Arc<Owner>) -> io::Result<Self> {
+        let (identity, public) = enrollment_identity::generate(Role::Service)?;
+        let deadline = Instant::now() + LIFETIME;
+        let gate = Arc::new(Approval::new(deadline));
+        let review = Review::new(Role::Service, public, Arc::clone(&gate));
+        let state = Arc::new(Admission {
+            gate,
+            pause_reply: AtomicBool::new(false),
+            waiting: AtomicBool::new(false),
+            resume: Notify::new(),
+        });
+        let (approved, waiting) = oneshot::channel();
+        let (stop, mut stopping) = watch::channel(false);
+        let session = Arc::clone(&state);
+        let task = tokio::spawn(async move {
+            let serving = timeout_at(
+                deadline.into(),
+                serve(peer, pipe, identity, waiting, &owner, &session),
+            );
+            let outcome = select(Box::pin(stopping.changed()), Box::pin(serving)).await;
+            let denied = matches!(outcome, Either::Right((Ok(Err(_)), _)));
+            drop(outcome);
+            session.gate.revoke();
+            if denied {
+                let _ = send_peer(peer, Reply::Denied);
+            }
+            let _ = send_peer(peer, Reply::Closed);
+        });
+        Ok(Self {
+            review,
+            state,
+            approved: Some(approved),
+            stop,
+            task,
+        })
+    }
+
+    fn approve(&mut self, peer: Browser, leaf: &str, issuer: &str) -> io::Result<()> {
+        if !self.review.approve(leaf, issuer) {
+            return send_peer(peer, Reply::Denied);
+        }
+        let sender = self.approved.take().ok_or(io::ErrorKind::InvalidData)?;
+        let reviewed = self
+            .review
+            .take_approved_peer()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        if sender.send(reviewed).is_ok() {
+            send_peer(peer, Reply::Approved)
+        } else {
+            send_peer(peer, Reply::Denied)
+        }
+    }
+
+    fn retire(&self) {
+        self.state.gate.revoke();
+        self.stop.send_replace(true);
+    }
+}
+
+async fn serve(
+    peer: Browser,
+    pipe: NamedPipeServer,
+    identity: Identity,
+    waiting: oneshot::Receiver<Peer>,
+    owner: &Owner,
+    admission: &Admission,
+) -> io::Result<()> {
+    let reviewed = waiting.await.map_err(|_| io::ErrorKind::BrokenPipe)?;
+    let mut stream = enrollment::authenticate(pipe, identity, &reviewed, &admission.gate).await?;
+    send_peer(peer, Reply::Admitted)?;
+    let (handoff, mut replies) = mpsc::channel::<Vec<u8>>(1);
+    loop {
+        let bytes = match endpoint::read_frame(&mut stream).await {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Ok(()),
+            Err(error) if endpoint::closed(&error) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let request = parse_request(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+        let status = owner.vault.status();
+        if !admission.gate.active(Instant::now)
+            || (owner.unlocked.load(Ordering::Acquire) && status != PrimaryVaultStatus::Unlocked)
+        {
+            return Ok(());
+        }
+        let protected =
+            matches!(request.op, Operation::Status) && status == PrimaryVaultStatus::Unlocked;
+        let expected = owner.vault.admission();
+        if protected && admission.pause_reply.swap(false, Ordering::AcqRel) {
+            admission.waiting.store(true, Ordering::Release);
+            enrollment::write_console(&OwnerReply::Paused { peer })?;
+            // Any read completion closes this channel while the first reply is held.
+            let mut unexpected = [0];
+            if matches!(
+                select(
+                    Box::pin(stream.read(&mut unexpected)),
+                    Box::pin(admission.resume.notified()),
+                )
+                .await,
+                Either::Left(_)
+            ) {
+                return Ok(());
+            }
+        }
+        let reply = encode_reply(request, status)?;
+        let submit = || admission.gate.active(Instant::now) && handoff.try_send(reply).is_ok();
+        let submitted = if protected {
+            owner
+                .vault
+                .publish_unlocked(expected, submit)
+                .unwrap_or(false)
+        } else {
+            submit()
+        };
+        if !submitted {
+            return Ok(());
+        }
+        let bytes = replies.try_recv().map_err(io::Error::other)?;
+        endpoint::write_frame(&mut stream, &bytes).await?;
+    }
+}
+
+fn encode_reply(request: Request, status: PrimaryVaultStatus) -> io::Result<Vec<u8>> {
+    let result = match (request.op, status) {
+        (Operation::Ping, _) => SyntheticResult::Pong,
+        (Operation::Status, PrimaryVaultStatus::Unlocked) => SyntheticResult::Synthetic,
+        (Operation::Status, PrimaryVaultStatus::Locked) => {
+            let code = ErrorCode::VaultLocked;
+            let reply = Response::Failure(Failure {
+                version: VERSION,
+                id: request.id,
+                ok: false,
+                error: ErrorDetail {
+                    code,
+                    message: code.message().into(),
+                },
+            });
+            return serde_json::to_vec(&reply).map_err(io::Error::other);
+        }
+        _ => return Err(io::ErrorKind::PermissionDenied.into()),
+    };
+    let reply = Response::Success(Success {
+        version: VERSION,
+        id: request.id,
+        ok: true,
+        result,
+    });
+    serde_json::to_vec(&reply).map_err(io::Error::other)
+}
+
+fn send_peer(peer: Browser, reply: Reply<'_>) -> io::Result<()> {
+    enrollment::write_console(&PeerReply { peer, reply })
+}

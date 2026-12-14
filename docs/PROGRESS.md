@@ -660,3 +660,34 @@ The owner approved the disposable browser demonstration. The extension fixture p
 Initial runtime checks exposed a timer created before the Tokio runtime was entered and an Edge keyboard sequence that sent key events without activating the control. The desktop now creates its timer inside the runtime, and the test uses Space to activate focused buttons. Restart testing changes the unpacked fixture's manifest from 1.0 to 1.1 before relaunching the same disposable profile. Signed extension installation and in-place update delivery require separate verification.
 
 **Next task — Continue M3.2 production IPC review.** Establish how the installed adapter and service prove their identities, how trust survives authorized updates and revocation, and how both browsers share the existing vault owner's lock state. This review gates persistent enrollment and vault integration.
+
+## M3.2 — Installed host identity and shared vault ownership
+
+**Status** — Design review recorded. Production browser identity and persistent revocation remain blocked on installed Windows evidence. The owner approved the proposed two-browser synthetic fixture. [Production IPC security review](NATIVE_IPC.md#m32-production-ipc-security-review)
+
+Reviewed official Chromium, Edge and Windows documentation and the existing desktop setup, owner lease, lifecycle watcher and admission checks. Native Messaging supplies an allowlisted browser launch, while the installed process still needs independent proof of its authority on the live port. An isolated Windows service is a candidate for service-side protection. The browser-side signing principal and freshness of recovered revocations remain open. A read-only repository review confirmed the existing `PrimaryVault` can supply both synthetic clients with one state and identified the current window-bound lifecycle watcher as a later service migration dependency. [Threat model](THREAT_MODEL.md)
+
+The initial `cargo test -p password-manager-vault-core --lib primary::tests --offline --locked` filter selected zero tests. The sandboxed full-library run exited 101 with 37 passed, 16 failed, and one ignored. Its failures occurred during Windows protected-directory setup, consistent with the earlier sandbox ancestor-handle limitation. The compiler emitted the existing OpenSSL `LNK4099` debug-symbol warning.
+
+The approved rerun of `cargo test -p password-manager-vault-core --lib --offline --locked` exited 0 with 53 passed, zero failed, and one ignored in 120.42 seconds. The owner lease, locked reopen and independent Windows inhibition checks passed. `git diff --check` exited 0 and all ten added local Markdown links resolved. These checks verify the current vault behavior and review documentation. Installed peer identity and durable revocation are future acceptance tests.
+
+**Next task — Implement the approved M3.2 two-browser synthetic owner fixture.** The proposal attaches two separately approved live ports to a disposable single owner. It verifies shared lock, per-peer revocation, disconnect, restart and reply-publication ordering. Production enrollment still requires its own platform evidence and human review.
+
+## M3.2 — Shared synthetic vault owner
+
+**Status** — Verified on Windows x64 with simultaneous Edge 159.0.4402.55 and Chrome for Testing 159.0.8154.59. The installed host trust decision remains open.
+
+One protected SQLCipher `PrimaryVault` serves independently approved Edge and Chrome for Testing ports. The native console unlocks the synthetic vault, controls global lock and injected Windows events, and can revoke one peer. Replies retain the existing bounded protocol. Unlocked status is checked against the active owner admission at the final bounded handoff. Each peer uses a separate pipe and a fresh certificate on reconnect. [Implementation contract and smoke command](NATIVE_IPC.md#approved-two-browser-synthetic-owner-fixture)
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test -p native-ipc-fixture --test transport --no-run --offline` | Test-first build exited 1 with missing fixture modules. The completed fixture builds with the locked dependency graph. |
+| `<transport executable> --shared-vault-checks` | Approved Windows run exited 0 with `Shared synthetic vault checks passed.` It verifies rejection of invalid fixture roots, the exclusive lease, stale admissions, independent Windows lock and suspend flags, locked reopen, and preservation of a corrupt fixture. The earlier sandboxed run exited 1 during protected-directory setup. |
+| `cargo test -p native-ipc-fixture -p password-manager-protocol -p native-messaging-probe --offline --locked -- --nocapture` | Exit 0. The disposable Windows TLS transport fixture and all nine protocol and native messaging probe tests passed. The linker emitted the existing OpenSSL `LNK4099` warning. |
+| `cargo fmt --all -- --check`, `cargo clippy -p native-ipc-fixture --all-targets --offline --locked -- -D warnings`, `pnpm lint`, and `node --check` for the four browser fixture scripts | All exited 0. The desktop normal dependency graph excludes the fixture and its TLS packages. |
+| `node tests/native-ipc/browser/edge.mjs <transport executable> --shared-owner --idle` | Exit 0. Both browsers observed one locked or unlocked state. A current held reply resumed, while held replies were discarded on lock, peer revocation, and navigation. Revoking Edge left Chrome usable. The test verified fresh approvals after reconnect, clean owner restart on the same encrypted root, locked reopen, independent injected Windows inhibition flags, and the real one-minute idle deadline. |
+| `node tests/native-ipc/browser/edge.mjs <transport executable>` and documentation checks | The original Edge smoke exited 0. `git diff --check` exited 0 and all 13 added local links resolved. |
+
+Production enrollment, signed installation, and physical Windows lifecycle delivery remain open. The fixture uses only synthetic state and keeps the installed browser and desktop applications outside its test surface.
+
+**Next task — Review the M3.3 synthetic candidate and fill contract.** Build the fixture-only path after that trust boundary is approved, then continue the synthetic save journey before the wider MVP regression pass.

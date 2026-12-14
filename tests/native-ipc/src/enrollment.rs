@@ -8,17 +8,17 @@ use std::{
 
 use futures_util::future::{Either, select};
 use password_manager_protocol::{
-    EmptyPayload, Operation, Request, Response, Success, SyntheticResult, VERSION, parse_request,
-    parse_response,
+    EmptyPayload, ErrorCode, Operation, Request, Response, Success, SyntheticResult, VERSION,
+    parse_request, parse_response,
 };
 use rustls::{RootCertStore, pki_types::CertificateDer};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     net::windows::named_pipe::{NamedPipeClient, NamedPipeServer},
     sync::{oneshot, watch},
     time::{timeout, timeout_at},
 };
-use tokio_rustls::{TlsAcceptor, TlsConnector, client::TlsStream};
+use tokio_rustls::{TlsAcceptor, TlsConnector, client, server};
 
 use crate::{
     endpoint::{self, Identity},
@@ -28,7 +28,7 @@ use crate::{
 };
 
 const MAX_CONTROL_BYTES: usize = 6144;
-const LIFETIME: Duration = Duration::from_secs(120);
+pub(super) const LIFETIME: Duration = Duration::from_secs(120);
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -43,7 +43,7 @@ enum Control {
 
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum Reply<'a> {
+pub(super) enum Reply<'a> {
     Offer {
         role: Role,
         pem: String,
@@ -60,12 +60,13 @@ enum Reply<'a> {
     Result {
         result: SyntheticResult,
     },
+    Locked,
     Denied,
     Cancelled,
     Closed,
 }
 
-struct Review {
+pub(super) struct Review {
     role: Role,
     local: Peer,
     peer: Option<Peer>,
@@ -74,7 +75,7 @@ struct Review {
 }
 
 impl Review {
-    fn new(role: Role, local: Peer, gate: Arc<Approval>) -> Self {
+    pub(super) fn new(role: Role, local: Peer, gate: Arc<Approval>) -> Self {
         Self {
             role,
             local,
@@ -91,7 +92,7 @@ impl Review {
         }
     }
 
-    fn offer(&self) -> Reply<'_> {
+    pub(super) fn offer(&self) -> Reply<'_> {
         Reply::Offer {
             role: self.role,
             pem: self.local.pem(),
@@ -100,7 +101,7 @@ impl Review {
         }
     }
 
-    fn import(&mut self, pem: &str) -> Reply<'_> {
+    pub(super) fn import(&mut self, pem: &str) -> Reply<'_> {
         if self.approved {
             return Reply::Denied;
         }
@@ -124,12 +125,16 @@ impl Review {
         }
     }
 
-    fn approve(&mut self, leaf: &str, issuer: &str) -> bool {
+    pub(super) fn approve(&mut self, leaf: &str, issuer: &str) -> bool {
         if self.approved || self.peer.is_none() || !self.gate.approve(leaf, issuer, Instant::now) {
             return false;
         }
         self.approved = true;
         true
+    }
+
+    pub(super) fn take_approved_peer(&mut self) -> Option<Peer> {
+        self.approved.then(|| self.peer.take()).flatten()
     }
 }
 
@@ -187,7 +192,9 @@ fn desktop_controls(
             Control::Import { pem } => write_desktop(review.import(&pem))?,
             Control::Approve { leaf, issuer } if review.approve(&leaf, &issuer) => {
                 let sender = approved.take().ok_or(io::ErrorKind::InvalidData)?;
-                let peer = review.peer.take().ok_or(io::ErrorKind::InvalidData)?;
+                let peer = review
+                    .take_approved_peer()
+                    .ok_or(io::ErrorKind::InvalidData)?;
                 write_desktop(Reply::Approved)?;
                 sender.send(peer).map_err(|_| io::ErrorKind::BrokenPipe)?;
             }
@@ -211,14 +218,7 @@ async fn serve(
     let Ok(peer) = verified.await else {
         return Ok(());
     };
-    let config = endpoint::server_config(roots(&peer)?, identity)?;
-    pipe::accept(&pipe).await?;
-    let mut stream = timeout(
-        endpoint::HANDSHAKE_LIMIT,
-        TlsAcceptor::from(Arc::new(config)).accept(pipe),
-    )
-    .await??;
-    require_peer(stream.get_ref().1.peer_certificates(), &peer, gate)?;
+    let mut stream = authenticate(pipe, identity, &peer, gate).await?;
     write_desktop(Reply::Admitted)?;
 
     loop {
@@ -245,6 +245,23 @@ async fn serve(
         let body = serde_json::to_vec(&reply).map_err(invalid)?;
         endpoint::write_frame(&mut stream, &body).await?;
     }
+}
+
+pub(super) async fn authenticate(
+    pipe: NamedPipeServer,
+    identity: Identity,
+    peer: &Peer,
+    gate: &Approval,
+) -> io::Result<server::TlsStream<NamedPipeServer>> {
+    let config = endpoint::server_config(roots(peer)?, identity)?;
+    pipe::accept(&pipe).await?;
+    let stream = timeout(
+        endpoint::HANDSHAKE_LIMIT,
+        TlsAcceptor::from(Arc::new(config)).accept(pipe),
+    )
+    .await??;
+    require_peer(stream.get_ref().1.peer_certificates(), peer, gate)?;
+    Ok(stream)
 }
 
 pub(super) fn adapter(origin: &str) -> io::Result<()> {
@@ -318,7 +335,8 @@ pub(super) fn adapter(origin: &str) -> io::Result<()> {
                     }
                 });
                 match outcome {
-                    Some(Ok(Ok(result))) => Reply::Result { result },
+                    Some(Ok(Ok(BrowserResult::Synthetic(result)))) => Reply::Result { result },
+                    Some(Ok(Ok(BrowserResult::Locked))) => Reply::Locked,
                     None => break,
                     _ => {
                         gate.revoke();
@@ -340,7 +358,7 @@ async fn connect(
     identity: Identity,
     peer: &Peer,
     gate: &Approval,
-) -> io::Result<TlsStream<NamedPipeClient>> {
+) -> io::Result<client::TlsStream<NamedPipeClient>> {
     let config = endpoint::client_config(roots(peer)?, Some(identity))?;
     let address = endpoint::SERVER_NAME.try_into().map_err(invalid)?;
     let pipe = pipe::connect(name)?;
@@ -353,11 +371,16 @@ async fn connect(
     Ok(stream)
 }
 
+enum BrowserResult {
+    Synthetic(SyntheticResult),
+    Locked,
+}
+
 async fn exchange(
-    stream: &mut TlsStream<NamedPipeClient>,
+    stream: &mut client::TlsStream<NamedPipeClient>,
     op: Operation,
     gate: &Approval,
-) -> io::Result<SyntheticResult> {
+) -> io::Result<BrowserResult> {
     let (id, ping) = match op {
         Operation::Ping => ("enrollment-ping", true),
         Operation::Status => ("enrollment-status", false),
@@ -387,7 +410,12 @@ async fn exchange(
                     (true, SyntheticResult::Pong) | (false, SyntheticResult::Synthetic)
                 ) =>
         {
-            Ok(reply.result)
+            Ok(BrowserResult::Synthetic(reply.result))
+        }
+        Ok(Response::Failure(reply))
+            if !ping && reply.id == id && reply.error.code == ErrorCode::VaultLocked =>
+        {
+            Ok(BrowserResult::Locked)
         }
         _ => Err(io::ErrorKind::InvalidData.into()),
     }
@@ -418,7 +446,7 @@ fn require_peer(
     Ok(())
 }
 
-fn runtime() -> io::Result<tokio::runtime::Runtime> {
+pub(super) fn runtime() -> io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -458,6 +486,10 @@ fn write_native(output: &mut impl Write, reply: Reply<'_>) -> io::Result<()> {
 }
 
 fn read_desktop(input: &mut impl BufRead) -> io::Result<Option<Control>> {
+    read_console(input)
+}
+
+pub(super) fn read_console<T: DeserializeOwned>(input: &mut impl BufRead) -> io::Result<Option<T>> {
     let mut body = Vec::new();
     input
         .take((MAX_CONTROL_BYTES + 1) as u64)
@@ -472,8 +504,12 @@ fn read_desktop(input: &mut impl BufRead) -> io::Result<Option<Control>> {
 }
 
 fn write_desktop(reply: Reply<'_>) -> io::Result<()> {
+    write_console(&reply)
+}
+
+pub(super) fn write_console(reply: &impl Serialize) -> io::Result<()> {
     let mut output = io::stdout().lock();
-    serde_json::to_writer(&mut output, &reply).map_err(invalid)?;
+    serde_json::to_writer(&mut output, reply).map_err(invalid)?;
     output.write_all(b"\n")?;
     output.flush()
 }
