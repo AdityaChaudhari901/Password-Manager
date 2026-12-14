@@ -6,6 +6,8 @@ mod backup;
 mod connection;
 mod credentials;
 mod first_run;
+#[cfg(any(test, feature = "synthetic-fixture-save"))]
+mod fixture_save;
 mod primary;
 #[cfg(test)]
 mod primary_tests;
@@ -20,6 +22,10 @@ use std::{fmt, fs::File, path::Path};
 
 pub use backup::{RestoreArchive, RestoreSummary, VerifiedRestore, create_backup, stage_restore};
 pub use credentials::{CredentialDetails, CredentialFields, CredentialInput, CredentialMetadata};
+#[cfg(any(test, feature = "synthetic-fixture-save"))]
+pub use fixture_save::{
+    FIXTURE_LOGIN_ORIGIN, FIXTURE_LOGIN_TITLE, FixtureSaveAccount, FixtureSaveRecord,
+};
 use password_manager_crypto_core::{
     CryptoError, DatabaseKey, generate_database_key, unwrap_key, wrap_key,
 };

@@ -9,6 +9,8 @@ mod enrollment_identity;
 #[cfg(windows)]
 mod fill;
 #[cfg(windows)]
+mod fixture_save;
+#[cfg(windows)]
 mod pipe;
 #[cfg(windows)]
 mod scenarios;
@@ -28,14 +30,19 @@ fn main() -> std::process::ExitCode {
                 | "--browser-enrollment-desktop"
                 | "--browser-shared-owner"
                 | "--browser-fill-owner"
+                | "--browser-save-owner"
         )
     ) || first
         .as_deref()
         .is_some_and(|role| role.starts_with("chrome-extension://"));
     let result = match first.as_deref() {
-        Some("--browser-shared-owner") => shared_transport::owner(args, false),
-        Some("--browser-fill-owner") => shared_transport::owner(args, true),
+        Some("--browser-shared-owner") => {
+            shared_transport::owner(args, shared_transport::Mode::Legacy)
+        }
+        Some("--browser-fill-owner") => shared_transport::owner(args, shared_transport::Mode::Fill),
+        Some("--browser-save-owner") => shared_transport::owner(args, shared_transport::Mode::Save),
         Some("--browser-fill-checks") => shared_vault::fill_checks::run(),
+        Some("--browser-save-checks") => shared_transport::save_checks::run(),
         Some("--shared-vault-checks") => shared_vault::checks(),
         Some("--browser-enrollment-desktop") => args
             .next()

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   isContextId,
   isFixtureId,
+  isFixtureSaveValues,
   isPublicChain,
   nativeRequest,
   parseNativeResponse,
@@ -155,4 +156,55 @@ test('identifiers and public chains reject trailing data', () => {
   assert.equal(isPublicChain(chain.replaceAll('\n', '\r\n')), true);
   assert.equal(isPublicChain(block), false);
   assert.equal(isPublicChain(`${chain}-----BEGIN PRIVATE KEY-----`), false);
+});
+
+test('capture accepts only the generated pair for the configured fixture run', () => {
+  const marker = 'a'.repeat(32);
+  const username = `synthetic-${marker}`;
+  const password = `${username}-0123456789abcdef`;
+  assert.equal(isFixtureSaveValues(null, marker), false);
+  for (const value of [
+    { username, password: [password] },
+    { username, password: `${password}\n` },
+    { username, password: `${password}0` },
+    { username, password: password.toUpperCase() },
+    { username, password: 'example-user-password' },
+    { username: `${username}\n`, password },
+    { username, password: `synthetic-${'b'.repeat(32)}-0123456789abcdef` },
+    { username, password, extra: true },
+  ]) {
+    assert.equal(isFixtureSaveValues(value, marker), false);
+  }
+  assert.equal(isFixtureSaveValues({ username, password }, marker), true);
+});
+
+test('save preview, commit, and cancellation require action-only native results', () => {
+  for (const [op, result] of [
+    ['fixture_save_preview', { token: choice, action: 'save' }],
+    ['fixture_save_commit', { action: 'update' }],
+    ['fixture_save_cancel', { cancelled: true }],
+  ]) {
+    assert.deepEqual(parseNativeResponse(response(op, result), id, op), {
+      ok: true,
+      result,
+    });
+    assert.equal(
+      parseNativeResponse(response(op, { ...result, password: 'unexpected' }), id, op),
+      undefined,
+    );
+  }
+  for (const result of [
+    { token: choice, action: 'fill' },
+    { token: 'other', action: 'save' },
+    { action: 'save' },
+  ]) {
+    assert.equal(
+      parseNativeResponse(response('fixture_save_preview', result), id, 'fixture_save_preview'),
+      undefined,
+    );
+  }
+  assert.equal(
+    parseNativeResponse(response('fixture_save_cancel', { cancelled: false }), id, 'fixture_save_cancel'),
+    undefined,
+  );
 });

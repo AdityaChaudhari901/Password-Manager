@@ -14,7 +14,7 @@ harness = false
 base64 = "=0.23.1"
 futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
 password-manager-protocol = { path = "../../crates/protocol" }
-password-manager-vault-core = { path = "../../crates/vault-core" }
+password-manager-vault-core = { path = "../../crates/vault-core", features = ["synthetic-fixture-save"] }
 rcgen = { version = "=0.14.12", default-features = false, features = ["ring", "zeroize"] }
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std"] }
 rustls-webpki = { version = "=0.103.17", default-features = false }

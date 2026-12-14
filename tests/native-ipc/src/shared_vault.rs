@@ -8,8 +8,10 @@ use std::{
 };
 
 use password_manager_vault_core::{
-    CredentialDetails, CredentialFields, DesktopSettings, PrimaryVault, PrimaryVaultStatus,
-    ProtectedVaultDirectory, SystemEvent, UnlockAdmission, Uuid, VaultError,
+    CredentialDetails, CredentialFields, DesktopSettings, FIXTURE_LOGIN_ORIGIN as FILL_ORIGIN,
+    FIXTURE_LOGIN_TITLE as FILL_TITLE, FixtureSaveAccount, FixtureSaveRecord, PrimaryVault,
+    PrimaryVaultStatus, ProtectedVaultDirectory, SessionError, SystemEvent, UnlockAdmission, Uuid,
+    VaultError,
 };
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
@@ -20,14 +22,13 @@ pub(crate) mod fill_checks;
 
 const SCRATCH_PREFIX: &str = "password-manager-shared-owner-";
 const SAMPLE: &[u8] = b"synthetic native IPC owner fixture only";
-const FILL_ORIGIN: &str = "https://fixture-login.example.test";
-const FILL_TITLE: &str = "Synthetic login";
 
 struct FillSample {
     id: Uuid,
+    revision: Option<i64>,
     username: Zeroizing<String>,
     password: Zeroizing<String>,
-    digest: String,
+    seed_digest: Option<String>,
 }
 
 pub(super) struct SharedVault {
@@ -130,7 +131,10 @@ impl SharedVault {
         }
         let mut sample = self.sample.lock().map_err(|_| io::ErrorKind::Other)?;
         if let Some(existing) = sample.as_ref() {
-            return Ok(existing.digest.clone());
+            return existing
+                .seed_digest
+                .clone()
+                .ok_or_else(|| io::ErrorKind::AlreadyExists.into());
         }
         let expected = self.admission();
         if !self
@@ -167,9 +171,10 @@ impl SharedVault {
             .map_err(io::Error::other)?;
         *sample = Some(FillSample {
             id,
+            revision: None,
             username,
             password,
-            digest: digest.clone(),
+            seed_digest: Some(digest.clone()),
         });
         Ok(digest)
     }
@@ -188,9 +193,42 @@ impl SharedVault {
             .map_err(io::Error::other)?;
         Ok(details.filter(|row| {
             row.origins == [FILL_ORIGIN]
-                && row.metadata.title == FILL_TITLE
                 && row.metadata.username == *sample.username
+                && match sample.revision {
+                    Some(revision) => row.metadata.revision == revision,
+                    None => row.metadata.title == FILL_TITLE,
+                }
         }))
+    }
+
+    pub(super) fn save_state(
+        &self,
+        admission: UnlockAdmission,
+        account: &FixtureSaveAccount,
+    ) -> Result<Option<FixtureSaveRecord>, SessionError> {
+        self.owner.fixture_save_state(admission, account)
+    }
+
+    pub(super) fn save_record(
+        &self,
+        admission: UnlockAdmission,
+        account: &FixtureSaveAccount,
+        expected: Option<FixtureSaveRecord>,
+        password: &str,
+        port_active: impl FnOnce() -> bool,
+    ) -> Result<(), SessionError> {
+        let mut sample = self.sample.lock().map_err(|_| VaultError::Storage)?;
+        let record =
+            self.owner
+                .save_fixture_record(admission, account, expected, password, port_active)?;
+        *sample = Some(FillSample {
+            id: record.id,
+            revision: Some(record.revision),
+            username: Zeroizing::new(account.username().to_owned()),
+            password: Zeroizing::new(password.to_owned()),
+            seed_digest: None,
+        });
+        Ok(())
     }
 
     pub(super) fn with_fill_sample<T>(

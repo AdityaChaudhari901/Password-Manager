@@ -348,7 +348,8 @@ pub(super) fn adapter(origin: &str) -> io::Result<()> {
                         AdapterRequest::Legacy(Operation::Status)
                     }
                     NativeControl::Application(BrowserRequest { request: raw, .. }) => {
-                        let request = FillRequest::parse(raw.get().as_bytes())?;
+                        let raw = Zeroizing::new(String::from(Box::<str>::from(raw)));
+                        let request = Box::new(FillRequest::parse(raw.as_bytes())?);
                         AdapterRequest::Fill { request, raw }
                     }
                     _ => unreachable!(),
@@ -366,7 +367,7 @@ pub(super) fn adapter(origin: &str) -> io::Result<()> {
                             AdapterRequest::Legacy(op) => exchange(stream, op, &gate).await,
                             AdapterRequest::Fill { request, raw } => {
                                 let response =
-                                    exchange_frame(stream, raw.get().as_bytes(), &gate).await?;
+                                    exchange_frame(stream, raw.as_bytes(), &gate).await?;
                                 request.validate_reply(&response)?;
                                 Ok(BrowserResult::Application(response))
                             }
@@ -432,8 +433,8 @@ enum BrowserResult {
 enum AdapterRequest {
     Legacy(Operation),
     Fill {
-        request: FillRequest,
-        raw: Box<RawValue>,
+        request: Box<FillRequest>,
+        raw: Zeroizing<String>,
     },
 }
 
@@ -547,7 +548,7 @@ fn read_native(input: &mut impl Read) -> io::Result<Option<NativeControl>> {
     if !(1..=MAX_CONTROL_BYTES).contains(&length) {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut body = vec![0; length];
+    let mut body = Zeroizing::new(vec![0; length]);
     input.read_exact(&mut body)?;
     if let Ok(request) = BrowserRequest::parse(&body) {
         return Ok(Some(NativeControl::Application(request)));

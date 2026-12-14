@@ -720,3 +720,38 @@ The explicit development build uses the approved native port for listing one see
 The sample value is generated and held by the disposable native fixture. This verifies the release and DOM delivery boundaries for synthetic data. General stored-password retrieval, signed installation and production trust require their separate reviews.
 
 **Next task — Review the M3.4 synthetic save and update contract.** Preserve explicit confirmation and revision checks, then complete the synthetic save journey before the wider MVP regression pass.
+
+## M3.4 — Manual synthetic save and update review
+
+**Status** — The owner approved the contract. It limits capture to one harness-generated login on the existing loopback fixture, uses two explicit trusted clicks, and requires the shared native owner to distinguish an empty fixture from an exact revision-matched update. [Approved contract](NATIVE_IPC.md#approved-m34-manual-synthetic-save-and-update)
+
+Reviewed the WXT toolbar lifetime, document and form checks, the standalone masked save preview and the native SQLCipher writer. The existing preview only simulates save and update. The `PrimaryVault` editor currently preserves password values during metadata-only edits. The proposal reuses owner admission and transactional revision checks for its narrow synthetic password update. It distinguishes cancellation before write admission from an already committed write whose acknowledgement could be lost. [Threat model](THREAT_MODEL.md)
+
+| Review baseline check | Observed result |
+| --- | --- |
+| `node --test tests/fixtures/preview-tools.test.mjs tests/fixtures/fill-policy.test.mjs apps/browser-extension/native-fixture/protocol.test.mjs` | Exit 0 with 16 passed. The existing preview, fill context and message limits held. |
+| `cargo test -p password-manager-vault-core --lib --offline --locked <filter>` with `an_admitted_write_can_commit_during_lock_without_returning_its_payload` and `credentials_are_durable_and_stale_edits_cannot_overwrite_them` | Both exited 0 with one passed each. An admitted write could commit during lock without returning record data, and stale revisions left the stored record intact. The existing OpenSSL linker warning remains. |
+| Documentation checks | `git diff --check` exited 0 and all eight added local Markdown links resolved. |
+
+**Next task — Implement the approved M3.4 manual synthetic save contract.** Test capture and consent, stale writes and cancellation on the disposable Windows browsers. Review the supported submission offer separately after the manual journey works.
+
+## M3.4 — Manual synthetic save and update
+
+**Status** — The manual fixture passed in disposable Edge 159.0.4402.55 and Chrome for Testing 159.0.8154.59 on Windows x64. M3.4 remains open for the separately reviewed submission offer.
+
+The disposable extension captures only the harness-generated pair on the approved loopback login route. Two separate toolbar clicks open a masked review and confirm the exact reviewed form. The native port owns a single-use, expiring review. The shared SQLCipher owner checks admission and the expected row revision under serialized access. It creates one fixture login and updates only its password on later confirmation. An acknowledgement lost after a commit leaves the outcome unknown in the running worker. Reopening the popup can show that state without capturing again. [Approved contract and runner](NATIVE_IPC.md#approved-m34-manual-synthetic-save-and-update)
+
+| Check | Observed result |
+| --- | --- |
+| `node --test tests/fixtures/*.test.mjs packages/types/protocol.test.mjs apps/browser-extension/native-fixture/protocol.test.mjs` | Exit 0 with 33 passed, zero failed and zero skipped. The new cases cover the fixture marker, allowed values and action-only native response shapes. |
+| `cargo test -p native-ipc-fixture -p password-manager-protocol -p native-messaging-probe -p password-manager-vault-core --offline --locked` | Exit 0 with 64 passed, zero failed and one ignored child-process fixture that the parent resilience test invokes. The new SQLCipher tests reopened the updated record, verified its password and preserved metadata, and rejected conflicting fixture identities. The existing OpenSSL `LNK4099` debug-symbol warning remains. |
+| `<transport executable> --browser-save-checks` | Exit 0. Native checks covered separate port review states, competing creates and updates, cross-port and wrong-action tokens, cancellation, duplicate confirmation, expiry, a changed owner admission, disconnect before a write and disconnect after commit. Each stale write preserved the winning record and revision. |
+| `pnpm lint`, extension `typecheck`, `cargo fmt --all -- --check`, and focused Clippy with `-D warnings` | Exit 0. Clippy initially rejected the enlarged adapter request enum. Boxing the parsed application request resolved the lint, and the nine transport and protocol tests passed again after the change. |
+| Production, standalone development and opt-in native development WXT artifacts | The WXT builds and manifest checks passed. Production and standalone development contain no native messaging permission, enrollment page or native save operation. The opt-in bundle has the existing optional loopback grant and the native save route. |
+| `node tests/native-ipc/browser/native-save.mjs <transport executable> <WXT fixture directory>` | Exit 0 in both browsers. Trusted Save created revision 1, trusted Update advanced the same record to revision 2, and native fill matched the result without submission. The test rejected scripted clicks, non-fixture values, changed reviewed values, hidden controls and an off-origin form destination. Dismissal and Never preserved the stored state. Pre-admission navigation, popup closure, lock, peer revocation, permission withdrawal and extension reload left the relevant revision unchanged. Popup closure after commit retained revision 3, and reopening showed an unknown outcome without retry. Revision 3 survived an owner restart. Review text and extension storage checks passed. |
+| `node tests/native-ipc/browser/native-fill.mjs <transport executable> <WXT fixture directory>` and native `--browser-fill-checks` and `--shared-vault-checks` | Exit 0 on the completed Edge and Chrome for Testing run and both native checks. An initial browser regression attempt timed out while waiting on a browser or process event. The unchanged rerun completed with both browsers. |
+| Documentation and diff checks | All ten added local documentation links resolved. `git diff --check` exited 0. |
+
+The native race check prepares competing writes against two separate port review states before admitting either write. The toolbar journey exercises the two browsers in sequence because the review depends on a single currently focused browser window. Real-data use and submission-triggered offers retain separate security approval gates.
+
+**Next task — Review the supported M3.4 submission offer.** Establish the supported submission event, trust boundary and invalidation behavior for the disposable fixture before implementing the offer. M3.5 follows that slice.

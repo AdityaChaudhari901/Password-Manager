@@ -24,11 +24,20 @@ export interface FixtureValues {
   password: string;
 }
 
+export type FixtureSaveAction = 'save' | 'update';
+
 export interface NativeRequests {
   status: Record<string, never>;
   fixture_candidates: { context: NativeContext };
   fixture_authorize: { context: NativeContext; choice: string };
   fixture_release: { context: NativeContext; grant: string };
+  fixture_save_preview: { context: NativeContext; username: string };
+  fixture_save_commit: FixtureValues & {
+    context: NativeContext;
+    token: string;
+    action: FixtureSaveAction;
+  };
+  fixture_save_cancel: { context: NativeContext; token: string };
 }
 
 interface NativeResults {
@@ -36,6 +45,9 @@ interface NativeResults {
   fixture_candidates: { choices: FixtureChoice[] };
   fixture_authorize: { grant: string };
   fixture_release: FixtureValues;
+  fixture_save_preview: { token: string; action: FixtureSaveAction };
+  fixture_save_commit: { action: FixtureSaveAction };
+  fixture_save_cancel: { cancelled: true };
 }
 
 export type NativeOperation = keyof NativeRequests;
@@ -116,6 +128,29 @@ export function isFixtureValues(value: unknown): value is FixtureValues {
   );
 }
 
+export function isFixtureSaveAction(
+  value: unknown,
+): value is FixtureSaveAction {
+  return value === 'save' || value === 'update';
+}
+
+export function isFixtureSaveValues(
+  value: unknown,
+  marker: string,
+): value is FixtureValues {
+  const username = `synthetic-${marker}`;
+  return (
+    marker.length === 32 &&
+    !/[^a-f0-9]/.test(marker) &&
+    hasKeys(value, 'username', 'password') &&
+    value.username === username &&
+    typeof value.password === 'string' &&
+    value.password.length === username.length + 17 &&
+    value.password.startsWith(`${username}-`) &&
+    !/[^a-f0-9]/.test(value.password.slice(username.length + 1))
+  );
+}
+
 export function isFixtureChoice(value: unknown): value is FixtureChoice {
   return (
     hasKeys(value, 'id', 'label') &&
@@ -160,6 +195,16 @@ function isResult<Op extends NativeOperation>(
       return hasKeys(value, 'grant') && isFixtureId(value.grant);
     case 'fixture_release':
       return isFixtureValues(value);
+    case 'fixture_save_preview':
+      return (
+        hasKeys(value, 'token', 'action') &&
+        isFixtureId(value.token) &&
+        isFixtureSaveAction(value.action)
+      );
+    case 'fixture_save_commit':
+      return hasKeys(value, 'action') && isFixtureSaveAction(value.action);
+    case 'fixture_save_cancel':
+      return hasKeys(value, 'cancelled') && value.cancelled === true;
   }
 }
 

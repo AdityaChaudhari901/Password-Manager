@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, value::RawValue};
 use zeroize::Zeroizing;
 
-use crate::shared_vault::SharedVault;
+use crate::{fixture_save::SaveRequest, shared_vault::SharedVault};
 
 const URL: &str = "http://127.0.0.1:4174/login";
 const ORIGIN: &str = "http://127.0.0.1:4174";
@@ -22,6 +22,9 @@ pub(super) enum Op {
     FixtureCandidates,
     FixtureAuthorize,
     FixtureRelease,
+    FixtureSavePreview,
+    FixtureSaveCommit,
+    FixtureSaveCancel,
 }
 
 #[derive(Deserialize)]
@@ -65,11 +68,12 @@ enum Payload {
     Candidates(Context),
     Authorize(Context, String),
     Release(Context, String),
+    Save(SaveRequest),
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Context {
+pub(super) struct Context {
     popup_window_id: u32,
     popup_context_id: String,
     tab_id: u32,
@@ -80,7 +84,7 @@ struct Context {
 }
 
 impl Context {
-    fn validate(&self) -> Result<(), ErrorCode> {
+    pub(super) fn validate(&self) -> Result<(), ErrorCode> {
         if self.url != URL || self.origin != ORIGIN {
             return Err(ErrorCode::OriginMismatch);
         }
@@ -142,7 +146,7 @@ fn object<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> io::Result<T> {
     serde_json::from_slice(bytes).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
-fn payload<'a, T: Deserialize<'a>>(value: &'a RawValue) -> io::Result<T> {
+pub(super) fn payload<'a, T: Deserialize<'a>>(value: &'a RawValue) -> io::Result<T> {
     object(value.get().as_bytes())
 }
 
@@ -177,8 +181,22 @@ impl Request {
                 let body: Release = payload(body)?;
                 Payload::Release(payload(body.context)?, body.grant)
             }
+            Op::FixtureSavePreview | Op::FixtureSaveCommit | Op::FixtureSaveCancel => {
+                Payload::Save(SaveRequest::parse(op, body)?)
+            }
         };
         Ok(Self { id, op, payload })
+    }
+
+    pub(super) fn save_request(&self) -> Option<&SaveRequest> {
+        match &self.payload {
+            Payload::Save(request) => Some(request),
+            _ => None,
+        }
+    }
+
+    pub(super) fn success(&self, result: impl Serialize) -> io::Result<Zeroizing<Vec<u8>>> {
+        self.reply(ReplyBody::Success { result })
     }
 
     fn reply(&self, body: ReplyBody<impl Serialize>) -> io::Result<Zeroizing<Vec<u8>>> {
@@ -217,7 +235,12 @@ impl Request {
         }
         match (body.ok, body.result, body.error) {
             (true, Some(result), None) => {
-                if !valid_result(self.op, result)? {
+                let valid = if let Some(request) = self.save_request() {
+                    request.valid_result(result)?
+                } else {
+                    valid_result(self.op, result)?
+                };
+                if !valid {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
             }
@@ -288,6 +311,10 @@ struct Secret<'a> {
     password: &'a str,
 }
 
+pub(super) fn canonical_uuid(value: &str) -> bool {
+    Uuid::parse_str(value).is_ok_and(|uuid| uuid.to_string() == value)
+}
+
 fn valid_result(op: Op, result: &RawValue) -> io::Result<bool> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -301,8 +328,6 @@ fn valid_result(op: Op, result: &RawValue) -> io::Result<bool> {
         grant: &'a str,
     }
 
-    let canonical_uuid =
-        |value: &str| Uuid::parse_str(value).is_ok_and(|uuid| uuid.to_string() == value);
     Ok(match op {
         Op::Status => payload::<State>(result)?.state == "unlocked",
         Op::FixtureCandidates => {
@@ -321,6 +346,7 @@ fn valid_result(op: Op, result: &RawValue) -> io::Result<bool> {
             let result: Secret = payload(result)?;
             identifier(result.username, 128) && identifier(result.password, 128)
         }
+        Op::FixtureSavePreview | Op::FixtureSaveCommit | Op::FixtureSaveCancel => false,
     })
 }
 
@@ -437,6 +463,7 @@ impl PortFill {
                 Binding::take(&mut self.grant, grant, context, vault, expected, now)
                     .map(Prepared::Release)
             }
+            Payload::Save(_) => Err(ErrorCode::Unauthorized),
         }
     }
 }

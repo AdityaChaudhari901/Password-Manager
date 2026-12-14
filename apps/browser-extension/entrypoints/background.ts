@@ -12,6 +12,7 @@ import {
   fixtureModeKey,
   fixtureScenarioKey,
   readFixturePreferences,
+  savePromptsKey,
 } from '../fixture-settings';
 import { installNativeFill } from '../native-fixture/fill';
 import {
@@ -169,6 +170,7 @@ export default defineBackground(() => {
   browser.permissions.onRemoved.addListener(syncRegistration);
   browser.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
+    if (Object.hasOwn(changes, savePromptsKey)) invalidateNative?.();
     if (Object.hasOwn(changes, fixtureModeKey)) {
       invalidateNative?.();
       syncRegistration();

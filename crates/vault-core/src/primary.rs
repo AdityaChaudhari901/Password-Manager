@@ -16,6 +16,8 @@ use crate::{
     ProtectedVaultDirectory, RestoreArchive, RestorePreview, SessionError, SessionStatus,
     SystemEvent, Uuid, Vault, VaultError, VaultSession, backup, new_vault_id, settings, storage,
 };
+#[cfg(any(test, feature = "synthetic-fixture-save"))]
+use crate::{FixtureSaveAccount, FixtureSaveRecord};
 
 const SUSPENDED: u64 = 1;
 const WINDOWS_LOCKED: u64 = 2;
@@ -207,6 +209,33 @@ impl PrimaryVault {
         self.with_record(admission, true, |vault| {
             vault.update_metadata(id, revision, fields)
         })
+    }
+
+    #[cfg(any(test, feature = "synthetic-fixture-save"))]
+    pub fn fixture_save_state(
+        &self,
+        admission: UnlockAdmission,
+        account: &FixtureSaveAccount,
+    ) -> Result<Option<FixtureSaveRecord>, SessionError> {
+        self.with_record(admission, false, |vault| vault.fixture_save_state(account))
+    }
+
+    /// Write the single synthetic fixture account after the live port admits the operation.
+    #[cfg(any(test, feature = "synthetic-fixture-save"))]
+    pub fn save_fixture_record(
+        &self,
+        admission: UnlockAdmission,
+        account: &FixtureSaveAccount,
+        expected: Option<FixtureSaveRecord>,
+        password: &str,
+        port_active: impl FnOnce() -> bool,
+    ) -> Result<FixtureSaveRecord, SessionError> {
+        let session = self.session.get().ok_or(SessionError::Locked)?;
+        session.with_vault_if(
+            true,
+            |generation| self.current_record_admission(admission, generation) && port_active(),
+            |vault| vault.save_fixture_record(account, expected, password),
+        )
     }
 
     fn with_record<T>(

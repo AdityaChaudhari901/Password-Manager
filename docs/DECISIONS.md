@@ -116,6 +116,10 @@ The owner approved the synthetic two-browser fixture. Use one existing `PrimaryV
 
 The owner approved an explicit disposable WXT build that binds one native port to the existing two-sided certificate enrollment. Candidate metadata comes from one seeded SQLCipher record. The fixture keeps that record's generated sample in memory for a one-use release while the real vault owner remains unlocked. The background rechecks its trusted popup, target document, permission, form snapshot, and same-port owner status before handing the sample to the isolated script. The standard build excludes the native fixture permission and commands. The standalone development preview keeps its prior local sample flow. The fixture reuses workspace dependencies. [Approved contract](NATIVE_IPC.md#approved-m33-synthetic-selection-and-fill)
 
+## M3.4 — Manual synthetic save and update
+
+The owner approved two explicit toolbar actions for one harness-generated login on the existing loopback fixture. Retain the reviewed pair in browser worker memory for one short-lived review. The peer sends metadata for preview and the protected pair only for confirmed commit. The single SQLCipher owner checks the current owner admission, account match, one-use token and expected revision. Use the existing transaction and cancellation behavior. The browser requires a fresh review after an unknown outcome. The dedicated owner accepts a public per-run marker and the fixture caps itself to one record for this exercise. [Approved contract](NATIVE_IPC.md#approved-m34-manual-synthetic-save-and-update)
+
 ## Dependency and license policy
 
 - For each new or upgraded dependency, record its purpose, upstream source, pinned version and license in the change review. Inspect transitive additions, enabled features, install/build scripts, native binaries and network behavior. Prefer an existing dependency or platform API when it meets the same requirements.

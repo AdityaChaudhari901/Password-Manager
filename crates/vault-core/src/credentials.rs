@@ -55,20 +55,7 @@ impl Vault {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute(
-            "INSERT INTO credentials (id, vault_id, title, username, password, notes, favorite)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                id.as_bytes(),
-                self.logical_id.as_bytes(),
-                input.title,
-                input.username,
-                input.password,
-                input.notes,
-                input.favorite
-            ],
-        )?;
-        insert_origins(&transaction, id, &origins)?;
+        insert_credential(&transaction, self.logical_id, id, input, &origins)?;
         transaction.commit()?;
         Ok(id)
     }
@@ -300,6 +287,29 @@ fn canonical_origin(input: &str) -> Result<String, VaultError> {
         return Err(VaultError::InvalidInput);
     }
     Ok(url.origin().ascii_serialization())
+}
+
+pub(crate) fn insert_credential(
+    transaction: &Transaction<'_>,
+    vault: Uuid,
+    id: Uuid,
+    input: CredentialInput<'_>,
+    origins: &BTreeSet<String>,
+) -> Result<(), VaultError> {
+    transaction.execute(
+        "INSERT INTO credentials (id, vault_id, title, username, password, notes, favorite)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id.as_bytes(),
+            vault.as_bytes(),
+            input.title,
+            input.username,
+            input.password,
+            input.notes,
+            input.favorite
+        ],
+    )?;
+    insert_origins(transaction, id, origins)
 }
 
 fn insert_origins(

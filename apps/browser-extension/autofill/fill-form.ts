@@ -12,21 +12,29 @@ function isOnScreen(field: HTMLInputElement): boolean {
   );
 }
 
-export function getFixtureLogin(): LoginFields | undefined {
+export function getFixtureLogin():
+  | (LoginFields & { destinations: (string | null)[] })
+  | undefined {
   if (window.top !== window || !isFixtureLogin(location.href)) return;
   const fields = findLoginFields(document);
   if (!fields || !isOnScreen(fields.username) || !isOnScreen(fields.password))
     return;
-  const action = Element.prototype.getAttribute.call(fields.form, 'action');
-  if (action && !isLocalAction(action, document.baseURI)) return;
+  const base = document.baseURI;
+  const action: string | null = Element.prototype.getAttribute.call(
+    fields.form,
+    'action',
+  );
+  if (action && !isLocalAction(action, base)) return;
+  const destinations = [base, action];
   for (const control of document.querySelectorAll<
     HTMLInputElement | HTMLButtonElement
   >('input[formaction], button[formaction]')) {
     if (control.form !== fields.form) continue;
     const override = control.getAttribute('formaction');
-    if (override !== null && !isLocalAction(override, document.baseURI)) return;
+    if (override === null || !isLocalAction(override, base)) return;
+    destinations.push(override);
   }
-  return fields;
+  return { ...fields, destinations };
 }
 
 export function isFixtureSnapshotCurrent(intended: LoginFields): boolean {

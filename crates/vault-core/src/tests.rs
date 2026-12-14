@@ -113,6 +113,140 @@ fn login<'a>(title: &'a str, origins: &'a [&'a str]) -> CredentialInput<'a> {
 }
 
 #[test]
+fn fixture_password_update_preserves_metadata_and_survives_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let account = FixtureSaveAccount::new("00000000000000000000000000000000").unwrap();
+    let initial = "synthetic-00000000000000000000000000000000-0000000000000001";
+    let updated = "synthetic-00000000000000000000000000000000-0000000000000002";
+    assert!(FixtureSaveAccount::new("0000000000000000000000000000000A").is_err());
+    Vault::create(root, ONE, PASS).unwrap();
+    let mut vault = Vault::open(root, ONE, PASS).unwrap();
+    assert_eq!(vault.fixture_save_state(&account).unwrap(), None);
+    assert_eq!(
+        vault.save_fixture_record(&account, None, "invalid"),
+        Err(VaultError::InvalidInput)
+    );
+    let created = vault.save_fixture_record(&account, None, initial).unwrap();
+    assert_eq!(created.revision, 1);
+    assert_eq!(
+        vault.save_fixture_record(&account, None, updated),
+        Err(VaultError::Conflict)
+    );
+    let before = vault.get_metadata(created.id).unwrap().unwrap();
+    vault
+        .connection
+        .execute_batch(
+            "CREATE TEMP TRIGGER reject_fixture_password BEFORE UPDATE OF password ON credentials
+             BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END;",
+        )
+        .unwrap();
+    assert_eq!(
+        vault.save_fixture_record(&account, Some(created), updated),
+        Err(VaultError::Storage)
+    );
+    assert_eq!(vault.fixture_save_state(&account).unwrap(), Some(created));
+    let persisted_after_failure = vault
+        .connection
+        .query_row(
+            "SELECT password FROM credentials WHERE id = ?1",
+            [created.id.as_bytes().as_slice()],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .unwrap();
+    assert!(persisted_after_failure == initial.as_bytes());
+    vault
+        .connection
+        .execute_batch("DROP TRIGGER reject_fixture_password")
+        .unwrap();
+    vault
+        .connection
+        .execute(
+            "UPDATE credentials SET notes = ?1, favorite = 1 WHERE id = ?2",
+            rusqlite::params![
+                b"preserved synthetic note".as_slice(),
+                created.id.as_bytes()
+            ],
+        )
+        .unwrap();
+    let changed = vault
+        .save_fixture_record(&account, Some(created), updated)
+        .unwrap();
+    assert_eq!(changed.id, created.id);
+    assert_eq!(changed.revision, 2);
+    assert_eq!(
+        vault.save_fixture_record(&account, Some(created), initial),
+        Err(VaultError::Conflict)
+    );
+    drop(vault);
+
+    let reopened = Vault::open(root, ONE, PASS).unwrap();
+    assert_eq!(
+        reopened.fixture_save_state(&account).unwrap(),
+        Some(changed)
+    );
+    let details = reopened.record_details(created.id).unwrap().unwrap();
+    assert_eq!(details.origins, ["https://fixture-login.example.test"]);
+    assert_eq!(details.metadata.created_at, before.created_at);
+    assert_eq!(details.metadata.title, before.title);
+    assert_eq!(details.metadata.username, before.username);
+    assert!(details.metadata.favorite);
+    let (password, notes) = reopened
+        .connection
+        .query_row(
+            "SELECT password, notes FROM credentials WHERE id = ?1",
+            [created.id.as_bytes().as_slice()],
+            |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+        )
+        .unwrap();
+    assert!(password == updated.as_bytes());
+    assert!(notes == b"preserved synthetic note");
+}
+
+#[test]
+fn fixture_writer_rejects_a_different_account_origin_or_ambiguous_vault() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let account = FixtureSaveAccount::new("00000000000000000000000000000000").unwrap();
+    let other_account = FixtureSaveAccount::new("00000000000000000000000000000001").unwrap();
+    let password = "synthetic-00000000000000000000000000000000-0000000000000001";
+    Vault::create(root, ONE, PASS).unwrap();
+    let mut vault = Vault::open(root, ONE, PASS).unwrap();
+    let insert = |vault: &mut Vault, origins| {
+        vault
+            .create_credential(CredentialInput {
+                username: account.username(),
+                ..login("Other synthetic login", origins)
+            })
+            .unwrap()
+    };
+    let unrelated = insert(&mut vault, &["https://other.example.test"]);
+    assert_eq!(
+        vault.fixture_save_state(&account),
+        Err(VaultError::Conflict)
+    );
+    assert_eq!(
+        vault.save_fixture_record(&account, None, password),
+        Err(VaultError::Conflict)
+    );
+    vault.delete_credential(unrelated, 1).unwrap();
+    let record = vault.save_fixture_record(&account, None, password).unwrap();
+    assert_eq!(
+        vault.fixture_save_state(&other_account),
+        Err(VaultError::Conflict)
+    );
+    insert(&mut vault, &[FIXTURE_LOGIN_ORIGIN]);
+    assert_eq!(
+        vault.fixture_save_state(&account),
+        Err(VaultError::Conflict)
+    );
+    assert_eq!(
+        vault.save_fixture_record(&account, Some(record), password),
+        Err(VaultError::Conflict)
+    );
+}
+
+#[test]
 fn credentials_are_durable_and_stale_edits_cannot_overwrite_them() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

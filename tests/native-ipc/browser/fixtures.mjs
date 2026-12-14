@@ -512,7 +512,11 @@ async function useDesktop(host, args, exercise) {
       () => {
         if (failure) throw failure;
         if (
-          !['--browser-shared-owner', '--browser-fill-owner'].includes(args[0])
+          ![
+            '--browser-shared-owner',
+            '--browser-fill-owner',
+            '--browser-save-owner',
+          ].includes(args[0])
         )
           return replies.shift();
         const index = replies.findIndex(

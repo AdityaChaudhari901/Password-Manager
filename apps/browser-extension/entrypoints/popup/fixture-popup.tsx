@@ -12,6 +12,7 @@ import {
   type FixtureChoice,
   hasKeys,
   isFixtureChoice,
+  isFixtureId,
   nativePopupPortName,
 } from '../../native-fixture/protocol';
 import {
@@ -22,6 +23,7 @@ import {
   type SiteMode,
 } from '../../site-access';
 import { GeneratorPanel } from './generator-panel';
+import { NativeSave } from './native-save';
 import { SavePreview } from './save-preview';
 import './popup.css';
 
@@ -58,7 +60,12 @@ export function FixturePopup() {
   const [nativeState, setNativeState] = useState<FillState>('loading');
   const [nativeChoice, setNativeChoice] = useState<FixtureChoice>();
   const [verifiedOrigin, setVerifiedOrigin] = useState<string>();
+  const [toolbarConnected, setToolbarConnected] = useState(false);
+  const [nativeSaveEnabled, setNativeSaveEnabled] = useState(true);
+  const [invalidatedSaveToken, setInvalidatedSaveToken] = useState<string>();
+  const [previousSaveUnknown, setPreviousSaveUnknown] = useState(false);
   const generation = useRef(0);
+  const refreshRef = useRef<() => void>(undefined);
 
   useEffect(() => {
     let toolbarPort: ReturnType<typeof browser.runtime.connect> | undefined;
@@ -77,20 +84,22 @@ export function FixturePopup() {
       void Promise.all([
         readMode(access),
         browser.tabs.query({ active: true, currentWindow: true }),
-        nativeFixture ? undefined : readFixturePreferences(),
+        readFixturePreferences(),
       ]).then(
         ([current, tabs, preferences]) => {
           if (request === generation.current) {
             setMode(current);
-            setScenario(preferences?.scenario);
+            setScenario(preferences.scenario);
+            setNativeSaveEnabled(preferences.savePrompts);
             const url = tabs[0]?.url ?? '';
             const ready =
               current === 'enabled' &&
-              (nativeFixture || preferences?.scenario === 'ready');
+              (nativeFixture || preferences.scenario === 'ready');
             const supported = ready && isFixtureLogin(url);
             setActiveFixture(supported);
             if (
-              preferences?.savePrompts &&
+              !nativeFixture &&
+              preferences.savePrompts &&
               ready &&
               (supported || url === `${FIXTURE_ORIGIN}/signup`)
             ) {
@@ -170,14 +179,28 @@ export function FixturePopup() {
       const port = browser.runtime.connect({ name: nativePopupPortName });
       toolbarPort = port;
       port.onMessage.addListener((message: unknown) => {
-        if (!hasKeys(message, 'kind') || message.kind !== 'ready') return;
-        toolbarReady = true;
-        refresh();
+        if (hasKeys(message, 'kind') && message.kind === 'ready') {
+          toolbarReady = true;
+          setToolbarConnected(true);
+          refresh();
+        } else if (
+          hasKeys(message, 'kind') &&
+          message.kind === 'save-outcome-unknown'
+        ) {
+          setPreviousSaveUnknown(true);
+        } else if (
+          hasKeys(message, 'kind', 'token') &&
+          message.kind === 'save-invalidated' &&
+          isFixtureId(message.token)
+        ) {
+          setInvalidatedSaveToken(message.token);
+        }
       });
       port.onDisconnect.addListener(() => {
         void browser.runtime.lastError;
         toolbarReady = false;
         toolbarClosed = true;
+        setToolbarConnected(false);
         refresh();
       });
       void browser.tabs
@@ -192,6 +215,7 @@ export function FixturePopup() {
         })
         .catch(() => port.disconnect());
     }
+    refreshRef.current = refresh;
     refresh();
     browser.storage.onChanged.addListener(refresh);
     browser.permissions.onAdded.addListener(refresh);
@@ -200,6 +224,7 @@ export function FixturePopup() {
     browser.tabs.onUpdated.addListener(refreshOnNavigation);
     return () => {
       generation.current += 1;
+      refreshRef.current = undefined;
       toolbarPort?.disconnect();
       browser.storage.onChanged.removeListener(refresh);
       browser.permissions.onAdded.removeListener(refresh);
@@ -436,6 +461,17 @@ export function FixturePopup() {
               'Save previews are off for the fixture. Turn them on in Options.',
             );
           }}
+        />
+      )}
+      {nativeFixture && (
+        <NativeSave
+          active={activeFixture && mode === 'enabled'}
+          enabled={nativeSaveEnabled}
+          ready={toolbarConnected}
+          checkingFill={nativeState === 'loading'}
+          invalidatedToken={invalidatedSaveToken}
+          previousSaveUnknown={previousSaveUnknown}
+          onSaved={() => refreshRef.current?.()}
         />
       )}
       <GeneratorPanel />

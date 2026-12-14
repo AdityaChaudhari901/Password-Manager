@@ -4,7 +4,7 @@ import { FIXTURE_PERMISSION, type SiteAccess } from './site-access';
 
 export const fixtureModeKey = 'syntheticSiteMode';
 export const fixtureScenarioKey = 'syntheticPreviewScenario';
-const savePromptsKey = 'syntheticSavePrompts';
+export const savePromptsKey = 'syntheticSavePrompts';
 
 export const fixtureAccess: SiteAccess = {
   async read() {

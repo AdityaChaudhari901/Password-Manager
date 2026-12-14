@@ -4,14 +4,22 @@ import {
   type FillTarget,
   selectPopupContext,
 } from '../autofill/fill-policy';
-import { fixtureAccess } from '../fixture-settings';
+import {
+  fixtureAccess,
+  readFixturePreferences,
+  setSavePrompts,
+} from '../fixture-settings';
 import { FIXTURE_ORIGIN, readMode } from '../site-access';
 import { installFixtureEnrollment } from './connection';
 import {
   type FixtureChoice,
+  type FixtureSaveAction,
+  type FixtureValues,
   hasKeys,
   isContextId,
   isFixtureId,
+  isFixtureSaveAction,
+  isFixtureSaveValues,
   type NativeContext,
   nativePopupPortName,
 } from './protocol';
@@ -30,19 +38,44 @@ type Preparation =
   | { state: 'ready'; origin: string; choice: FixtureChoice }
   | { state: 'locked' | 'unavailable' | 'denied' | 'unsupported' | 'empty' };
 
+export type SaveReview = {
+  state: 'review';
+  origin: string;
+  token: string;
+  action: FixtureSaveAction;
+};
+
+export type SaveState =
+  | 'ready'
+  | 'saved'
+  | 'updated'
+  | 'dismissed'
+  | 'disabled'
+  | 'denied'
+  | 'locked'
+  | 'unavailable'
+  | 'conflict'
+  | 'unknown';
+
+type SaveResult = SaveReview | { state: SaveState };
+
 export function installNativeFill(
   host: string,
   currentLogin: (popupWindowId: number) => Promise<FillTarget | undefined>,
 ) {
   let epoch = 0;
   let selection: Selection | undefined;
+  let saving: SaveAttempt | undefined;
+  let saveOutcomeUnknown = false;
   let boundPopup: PopupBinding | undefined;
   let popupSequence = 0;
   const popupUrl = browser.runtime.getURL('/popup.html');
+  const marker = host.slice(-32);
 
   function invalidate() {
     epoch += 1;
     selection = undefined;
+    if (saving) void clearSave(saving, true);
   }
   const getConnection = installFixtureEnrollment(host, invalidate);
   type Connection = NonNullable<ReturnType<typeof getConnection>>;
@@ -51,14 +84,23 @@ export function installNativeFill(
     contextId: string;
     windowId: number;
   }
-  interface Selection {
+  interface Work {
     context: NativeContext;
     connection: Connection;
     popup: PopupBinding;
     snapshot: string;
     expires: number;
     epoch: number;
+  }
+  interface Selection extends Work {
     choice: string;
+  }
+  interface SaveAttempt extends Work {
+    timer: ReturnType<typeof setTimeout>;
+    values?: FixtureValues;
+    review?: SaveReview;
+    confirming: boolean;
+    committing: boolean;
   }
   type Sender = Parameters<
     Parameters<typeof browser.runtime.onMessage.addListener>[0]
@@ -100,7 +142,7 @@ export function installNativeFill(
       return { contextId: context.contextId, windowId };
   }
 
-  function live(work: Omit<Selection, 'choice'>) {
+  function live(work: Work) {
     return (
       work.epoch === epoch &&
       performance.now() < work.expires &&
@@ -109,7 +151,7 @@ export function installNativeFill(
     );
   }
 
-  async function stillCurrent(work: Omit<Selection, 'choice'>, sender: Sender) {
+  async function stillCurrent(work: Work, sender: Sender) {
     if (!live(work)) return false;
     const { context } = work;
     const target = await currentLogin(context.popupWindowId);
@@ -124,7 +166,7 @@ export function installNativeFill(
     );
   }
 
-  async function snapshotValid(work: Omit<Selection, 'choice'>) {
+  async function snapshotValid(work: Work) {
     return (
       live(work) &&
       (await browser.tabs.sendMessage(
@@ -136,9 +178,9 @@ export function installNativeFill(
     );
   }
 
-  async function prepare(sender: Sender): Promise<Preparation> {
+  async function verifiedPopup(sender: Sender) {
     const popupBinding = boundPopup;
-    if (!popupBinding) return { state: 'denied' };
+    if (!popupBinding) return;
     const surface = await popup(sender, popupBinding.windowId);
     if (
       !surface ||
@@ -146,41 +188,52 @@ export function installNativeFill(
       surface.contextId !== popupBinding.contextId ||
       surface.windowId !== popupBinding.windowId
     )
-      return { state: 'denied' };
-    invalidate();
+      return;
+    return popupBinding;
+  }
+
+  async function newWork(popup: PopupBinding, connection: Connection) {
     const requestEpoch = epoch;
     const expires = performance.now() + approvalLifetime;
-    const connection = getConnection();
-    if (!connection) return { state: 'unavailable' };
-    const target = await currentLogin(surface.windowId);
+    const target = await currentLogin(popup.windowId);
     if (!target || !isContextId(target.documentId) || target.tabId > 0x7fffffff)
-      return { state: 'unsupported' };
+      return;
     const context: NativeContext = {
       ...target,
-      popupWindowId: surface.windowId,
-      popupContextId: surface.contextId,
+      popupWindowId: popup.windowId,
+      popupContextId: popup.contextId,
       frameId: 0,
       origin: FIXTURE_ORIGIN,
     };
-    const snapshot = crypto.randomUUID();
-    const work = {
+    return {
       context,
       connection,
-      popup: popupBinding,
-      snapshot,
+      popup,
+      snapshot: crypto.randomUUID(),
       expires,
       epoch: requestEpoch,
     };
+  }
+
+  async function prepare(sender: Sender): Promise<Preparation> {
+    const binding = await verifiedPopup(sender);
+    if (!binding || saving) return { state: 'denied' };
+    invalidate();
+    const connection = getConnection();
+    if (!connection) return { state: 'unavailable' };
+    const work = await newWork(binding, connection);
     if (
+      !work ||
       !live(work) ||
       (await browser.tabs.sendMessage(
-        target.tabId,
-        { op: 'fixture:prepare', id: snapshot },
-        { documentId: target.documentId },
+        work.context.tabId,
+        { op: 'fixture:prepare', id: work.snapshot },
+        { documentId: work.context.documentId },
       )) !== true ||
       !(await stillCurrent(work, sender))
     )
       return { state: 'unsupported' };
+    const { context } = work;
     const reply = await connection.request('fixture_candidates', { context });
     if (!(await stillCurrent(work, sender))) return { state: 'denied' };
     if (!reply) return { state: 'unavailable' };
@@ -201,6 +254,7 @@ export function installNativeFill(
     const surface = work && (await popup(sender, work.popup.windowId));
     if (
       !work ||
+      saving ||
       selection !== work ||
       work.choice !== choice ||
       surface?.contextId !== work.context.popupContextId ||
@@ -251,6 +305,233 @@ export function installNativeFill(
       );
       return { state: filled === true ? 'filled' : 'denied' };
     });
+  }
+
+  function toSaveDocument(work: Work, message: object): Promise<unknown> {
+    return browser.tabs.sendMessage(
+      work.context.tabId,
+      { ...message, id: work.snapshot },
+      { documentId: work.context.documentId },
+    );
+  }
+
+  async function cancelPreview(work: Work, token: string) {
+    try {
+      const reply = await work.connection.request('fixture_save_cancel', {
+        context: work.context,
+        token,
+      });
+      if (reply?.ok) return;
+    } catch {
+      // The review must not outlive a failed cancellation.
+    }
+    work.connection.close();
+  }
+
+  function markSaveOutcomeUnknown() {
+    if (saveOutcomeUnknown) return;
+    saveOutcomeUnknown = true;
+    try {
+      boundPopup?.port.postMessage({ kind: 'save-outcome-unknown' });
+    } catch {
+      // The next verified popup can read the value-free outcome.
+    }
+  }
+
+  function clearSave(work: SaveAttempt, cancel: boolean) {
+    if (saving !== work) return;
+    saving = undefined;
+    work.values = undefined;
+    clearTimeout(work.timer);
+    void toSaveDocument(work, { op: 'fixture:save-clear' }).catch(() => {});
+    if (!cancel) return;
+    if (work.committing) {
+      // Losing the port stops an unadmitted write. Its acknowledgement may be lost.
+      markSaveOutcomeUnknown();
+      work.connection.close();
+    } else if (work.review) {
+      try {
+        work.popup.port.postMessage({
+          kind: 'save-invalidated',
+          token: work.review.token,
+        });
+      } catch {
+        // The bound popup may have closed.
+      }
+      return cancelPreview(work, work.review.token);
+    }
+  }
+
+  async function saveCurrent(work: SaveAttempt, sender: Sender) {
+    return (
+      saving === work &&
+      (await readFixturePreferences()).savePrompts &&
+      (await stillCurrent(work, sender)) &&
+      saving === work
+    );
+  }
+
+  async function startSave(sender: Sender): Promise<SaveResult> {
+    const binding = await verifiedPopup(sender);
+    if (!binding || saving) return { state: 'denied' };
+    if (!(await readFixturePreferences()).savePrompts)
+      return { state: 'disabled' };
+    const connection = getConnection();
+    if (!connection) return { state: 'unavailable' };
+    const target = await newWork(binding, connection);
+    if (!target || !live(target) || saving) return { state: 'denied' };
+    const work: SaveAttempt = {
+      ...target,
+      confirming: false,
+      committing: false,
+      timer: setTimeout(
+        () => void clearSave(work, true),
+        Math.max(0, target.expires - performance.now()),
+      ),
+    };
+    saving = work;
+    try {
+      const status = await connection.request('status', {});
+      if (!status?.ok)
+        return {
+          state: status?.code === 'VAULT_LOCKED' ? 'locked' : 'unavailable',
+        };
+      if (!(await saveCurrent(work, sender))) return { state: 'denied' };
+      saveOutcomeUnknown = false;
+      await toSaveDocument(work, { op: 'fixture:save-capture' }).then(
+        (values) => {
+          if (
+            saving === work &&
+            live(work) &&
+            isFixtureSaveValues(values, marker)
+          )
+            work.values = values;
+        },
+      );
+      if (!(await saveCurrent(work, sender)) || !work.values)
+        return { state: 'denied' };
+      const preview = await connection.request('fixture_save_preview', {
+        context: work.context,
+        username: work.values.username,
+      });
+      if (!(await saveCurrent(work, sender))) {
+        if (preview?.ok) await cancelPreview(work, preview.result.token);
+        return { state: 'denied' };
+      }
+      if (!preview?.ok) return { state: saveError(preview?.code) };
+      work.review = {
+        state: 'review',
+        origin: work.context.origin,
+        ...preview.result,
+      };
+      return work.review;
+    } finally {
+      if (!work.review) void clearSave(work, true);
+    }
+  }
+
+  function saveError(code?: string): SaveState {
+    if (code === 'CONFLICT') return 'conflict';
+    if (code === 'VAULT_LOCKED') return 'locked';
+    return 'denied';
+  }
+
+  async function confirmSave(
+    sender: Sender,
+    token: string,
+    action: FixtureSaveAction,
+  ): Promise<SaveResult> {
+    const binding = await verifiedPopup(sender);
+    const work = saving;
+    if (
+      !work ||
+      binding !== work.popup ||
+      work.confirming ||
+      work.review?.token !== token ||
+      work.review.action !== action
+    )
+      return { state: 'denied' };
+    work.confirming = true;
+    try {
+      // Release the preference lock immediately after the request is queued.
+      const pending = await fixtureAccess.serialize(async () => {
+        if (!(await saveCurrent(work, sender)) || !work.values) return;
+        const unchanged = await toSaveDocument(work, {
+          op: 'fixture:save-recheck',
+          values: work.values,
+        });
+        if (
+          unchanged !== true ||
+          saving !== work ||
+          !live(work) ||
+          !work.values
+        )
+          return;
+        work.committing = true;
+        const reply = work.connection.request('fixture_save_commit', {
+          context: work.context,
+          token,
+          action,
+          ...work.values,
+        });
+        work.values = undefined;
+        return { reply };
+      });
+      if (!pending) return { state: 'denied' };
+      const reply = await pending.reply;
+      if (
+        !reply ||
+        !live(work) ||
+        (reply.ok && reply.result.action !== action)
+      ) {
+        markSaveOutcomeUnknown();
+        work.connection.close();
+        return { state: 'unknown' };
+      }
+      if (!reply.ok) return { state: saveError(reply.code) };
+      return { state: action === 'save' ? 'saved' : 'updated' };
+    } catch {
+      if (!work.committing) return { state: 'denied' };
+      markSaveOutcomeUnknown();
+      work.connection.close();
+      return { state: 'unknown' };
+    } finally {
+      await clearSave(work, !work.committing);
+    }
+  }
+
+  async function dismissSave(
+    sender: Sender,
+    token: string,
+    never: boolean,
+  ): Promise<SaveResult> {
+    const binding = await verifiedPopup(sender);
+    const work = saving;
+    if (
+      !work ||
+      binding !== work.popup ||
+      work.review?.token !== token ||
+      work.confirming
+    )
+      return { state: 'denied' };
+    const cancellation = clearSave(work, true);
+    if (never) await setSavePrompts(false);
+    await cancellation;
+    if (!never) return { state: 'dismissed' };
+    return { state: 'disabled' };
+  }
+
+  async function enableSave(sender: Sender): Promise<SaveResult> {
+    const observed = epoch;
+    const binding = await verifiedPopup(sender);
+    if (
+      !binding ||
+      !(await currentLogin(binding.windowId)) ||
+      epoch !== observed
+    )
+      return { state: 'denied' };
+    await setSavePrompts(true);
+    return { state: 'ready' };
   }
 
   browser.permissions.onAdded.addListener(invalidate);
@@ -315,6 +596,8 @@ export function installNativeFill(
           invalidate();
           previous?.port.disconnect();
           port.postMessage({ kind: 'ready' });
+          if (saveOutcomeUnknown)
+            port.postMessage({ kind: 'save-outcome-unknown' });
         })
         .catch(close);
     });
@@ -333,6 +616,28 @@ export function installNativeFill(
       void fill(sender, message.choice).then(respond, () =>
         respond({ state: 'denied' }),
       );
+      return true;
+    }
+    let save: Promise<SaveResult> | undefined;
+    if (hasKeys(message, 'op')) {
+      if (message.op === 'fixture:native-save-start') save = startSave(sender);
+      if (message.op === 'fixture:native-save-enable')
+        save = enableSave(sender);
+    } else if (hasKeys(message, 'op', 'token') && isFixtureId(message.token)) {
+      if (message.op === 'fixture:native-save-dismiss')
+        save = dismissSave(sender, message.token, false);
+      if (message.op === 'fixture:native-save-never')
+        save = dismissSave(sender, message.token, true);
+    } else if (
+      hasKeys(message, 'op', 'token', 'action') &&
+      message.op === 'fixture:native-save-confirm' &&
+      isFixtureId(message.token) &&
+      isFixtureSaveAction(message.action)
+    ) {
+      save = confirmSave(sender, message.token, message.action);
+    }
+    if (save) {
+      void save.then(respond, () => respond({ state: 'denied' }));
       return true;
     }
   });

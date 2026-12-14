@@ -272,8 +272,8 @@ pub(super) async fn write_frame(
     output: &mut (impl AsyncWrite + Unpin),
     body: &[u8],
 ) -> io::Result<()> {
-    let mut frame = Vec::new();
-    native_frame::write(&mut frame, body)?;
+    let mut frame = Zeroizing::new(Vec::new());
+    native_frame::write(&mut *frame, body)?;
     output.write_all(&frame).await?;
     output.flush().await
 }

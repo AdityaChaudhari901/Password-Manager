@@ -9,12 +9,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::future::{Either, select};
+use futures_util::{
+    FutureExt,
+    future::{Either, select},
+};
 use password_manager_protocol::{
     ErrorCode, ErrorDetail, Failure, Operation, Request, Response, Success, SyntheticResult,
     VERSION, parse_request,
 };
-use password_manager_vault_core::{PrimaryVaultStatus, SystemEvent};
+use password_manager_vault_core::{
+    FixtureSaveAccount, PrimaryVaultStatus, SystemEvent, UnlockAdmission,
+};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -31,15 +36,26 @@ use crate::{
     enrollment_gate::Approval,
     enrollment_identity::{self, Peer, Role},
     fill::{self, Op, PortFill},
+    fixture_save::{CommitError, PortSave, Prepared},
     pipe,
     shared_vault::SharedVault,
 };
+
+#[path = "save_checks.rs"]
+pub(super) mod save_checks;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Browser {
     Edge,
     Chrome,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SavePause {
+    Admission,
+    Ack,
 }
 
 impl Browser {
@@ -75,6 +91,10 @@ enum Control {
     PauseFill {
         peer: Browser,
     },
+    PauseSave {
+        peer: Browser,
+        at: SavePause,
+    },
     ResumeReply {
         peer: Browser,
     },
@@ -86,6 +106,7 @@ enum Control {
     Resume {},
     CheckLease {},
     Seed {},
+    SaveState {},
     Stop {},
 }
 
@@ -94,6 +115,7 @@ enum Control {
 enum OwnerReply {
     Ready { instance: String },
     Seeded { digest: String },
+    SaveState { count: u8, revision: Option<i64> },
     Armed { peer: Browser },
     Paused { peer: Browser },
     Released { peer: Browser },
@@ -133,6 +155,8 @@ struct Admission {
     gate: Arc<Approval>,
     pause_reply: AtomicBool,
     pause_fill: AtomicBool,
+    pause_save_admission: AtomicBool,
+    pause_save_ack: AtomicBool,
     waiting: AtomicBool,
     resume: Notify,
 }
@@ -141,12 +165,26 @@ struct Owner {
     vault: SharedVault,
     unlocked: AtomicBool,
     fill: bool,
+    save: Option<FixtureSaveAccount>,
 }
 
-pub(super) fn owner(mut args: impl Iterator<Item = String>, fill: bool) -> io::Result<()> {
+#[derive(Clone, Copy)]
+pub(super) enum Mode {
+    Legacy,
+    Fill,
+    Save,
+}
+
+pub(super) fn owner(mut args: impl Iterator<Item = String>, mode: Mode) -> io::Result<()> {
     let root = args.next().ok_or(io::ErrorKind::InvalidInput)?;
     let edge = args.next().ok_or(io::ErrorKind::InvalidInput)?;
     let chrome = args.next().ok_or(io::ErrorKind::InvalidInput)?;
+    let save = if matches!(mode, Mode::Save) {
+        let marker = args.next().ok_or(io::ErrorKind::InvalidInput)?;
+        Some(FixtureSaveAccount::new(&marker).map_err(|_| io::ErrorKind::InvalidInput)?)
+    } else {
+        None
+    };
     if args.next().is_some() || edge.eq_ignore_ascii_case(&chrome) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -155,7 +193,8 @@ pub(super) fn owner(mut args: impl Iterator<Item = String>, fill: bool) -> io::R
     let owner = Arc::new(Owner {
         vault: SharedVault::open(Path::new(&root))?,
         unlocked: AtomicBool::new(false),
-        fill,
+        fill: matches!(mode, Mode::Fill | Mode::Save),
+        save,
     });
     let (send, mut controls) = mpsc::channel(1);
     thread::spawn(move || {
@@ -261,6 +300,19 @@ fn apply(command: Control, owner: &Arc<Owner>, ports: &mut [Port; 2]) -> io::Res
                 _ => send_peer(peer, Reply::Denied),
             };
         }
+        Control::PauseSave { peer, at } => {
+            return match ports[peer.index()].current() {
+                Some(session)
+                    if owner.save.is_some()
+                        && session.state.gate.active(Instant::now)
+                        && !session.state.waiting.load(Ordering::Acquire) =>
+                {
+                    session.state.save_pause(at).store(true, Ordering::Release);
+                    enrollment::write_console(&OwnerReply::Armed { peer })
+                }
+                _ => send_peer(peer, Reply::Denied),
+            };
+        }
         Control::ResumeReply { peer } => {
             return match ports[peer.index()].current() {
                 Some(session)
@@ -283,10 +335,19 @@ fn apply(command: Control, owner: &Arc<Owner>, ports: &mut [Port; 2]) -> io::Res
             OwnerReply::Locked
         }
         Control::CheckLease {} if owner.vault.single_owner() => OwnerReply::LeaseHeld,
-        Control::Seed {} if owner.fill => match owner.vault.seed_fill() {
+        Control::Seed {} if owner.fill && owner.save.is_none() => match owner.vault.seed_fill() {
             Ok(digest) => OwnerReply::Seeded { digest },
             Err(_) => OwnerReply::Denied,
         },
+        Control::SaveState {} => owner.save.as_ref().map_or(OwnerReply::Denied, |account| {
+            match owner.vault.save_state(owner.vault.admission(), account) {
+                Ok(record) => OwnerReply::SaveState {
+                    count: u8::from(record.is_some()),
+                    revision: record.map(|record| record.revision),
+                },
+                Err(_) => OwnerReply::Denied,
+            }
+        }),
         Control::SessionLock {} => lifecycle(
             owner,
             ports,
@@ -351,13 +412,7 @@ impl Session {
         let deadline = Instant::now() + LIFETIME;
         let gate = Arc::new(Approval::new(deadline));
         let review = Review::new(Role::Service, public, Arc::clone(&gate));
-        let state = Arc::new(Admission {
-            gate,
-            pause_reply: AtomicBool::new(false),
-            pause_fill: AtomicBool::new(false),
-            waiting: AtomicBool::new(false),
-            resume: Notify::new(),
-        });
+        let state = Arc::new(Admission::new(gate));
         let (approved, waiting) = oneshot::channel();
         let (stop, mut stopping) = watch::channel(false);
         let session = Arc::clone(&state);
@@ -406,6 +461,27 @@ impl Session {
     }
 }
 
+impl Admission {
+    fn new(gate: Arc<Approval>) -> Self {
+        Self {
+            gate,
+            pause_reply: AtomicBool::new(false),
+            pause_fill: AtomicBool::new(false),
+            pause_save_admission: AtomicBool::new(false),
+            pause_save_ack: AtomicBool::new(false),
+            waiting: AtomicBool::new(false),
+            resume: Notify::new(),
+        }
+    }
+
+    fn save_pause(&self, at: SavePause) -> &AtomicBool {
+        match at {
+            SavePause::Admission => &self.pause_save_admission,
+            SavePause::Ack => &self.pause_save_ack,
+        }
+    }
+}
+
 async fn serve(
     peer: Browser,
     pipe: NamedPipeServer,
@@ -419,9 +495,10 @@ async fn serve(
     send_peer(peer, Reply::Admitted)?;
     let (handoff, mut replies) = mpsc::channel::<Zeroizing<Vec<u8>>>(1);
     let mut fill = PortFill::default();
+    let mut save = PortSave::default();
     loop {
         let bytes = match endpoint::read_frame(&mut stream).await {
-            Ok(Some(bytes)) => bytes,
+            Ok(Some(bytes)) => Zeroizing::new(bytes),
             Ok(None) => return Ok(()),
             Err(error) if endpoint::closed(&error) => return Ok(()),
             Err(error) => return Err(error),
@@ -435,25 +512,43 @@ async fn serve(
         let expected = owner.vault.admission();
         let (reply, protected, pending_fill) = if owner.fill {
             let request = fill::Request::parse(&bytes)?;
-            match fill.prepare(&owner.vault, &request, expected, Instant::now()) {
-                Ok(prepared) => {
-                    let arm = match request.op {
-                        Op::Status => Some(&admission.pause_reply),
-                        Op::FixtureRelease => Some(&admission.pause_fill),
-                        Op::FixtureCandidates | Op::FixtureAuthorize => None,
-                    };
-                    if let Some(armed) = arm
-                        && !pause(peer, &mut stream, admission, armed).await?
-                    {
-                        return Ok(());
+            drop(bytes);
+            if request.save_request().is_some() {
+                let Some((reply, protected)) = save_reply(
+                    peer,
+                    &mut stream,
+                    owner,
+                    admission,
+                    expected,
+                    &mut save,
+                    &request,
+                )
+                .await?
+                else {
+                    return Ok(());
+                };
+                (reply, protected, None)
+            } else {
+                match fill.prepare(&owner.vault, &request, expected, Instant::now()) {
+                    Ok(prepared) => {
+                        let arm = match request.op {
+                            Op::Status => Some(&admission.pause_reply),
+                            Op::FixtureRelease => Some(&admission.pause_fill),
+                            _ => None,
+                        };
+                        if let Some(armed) = arm
+                            && !pause(peer, &mut stream, admission, armed).await?
+                        {
+                            return Ok(());
+                        }
+                        (
+                            prepared.encode(&owner.vault, &request, Instant::now())?,
+                            true,
+                            Some(prepared),
+                        )
                     }
-                    (
-                        prepared.encode(&owner.vault, &request, Instant::now())?,
-                        true,
-                        Some(prepared),
-                    )
+                    Err(code) => (request.failure(code)?, false, None),
                 }
-                Err(code) => (request.failure(code)?, false, None),
             }
         } else {
             let request = parse_request(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
@@ -493,6 +588,73 @@ async fn serve(
         let bytes = replies.try_recv().map_err(io::Error::other)?;
         endpoint::write_frame(&mut stream, &bytes).await?;
     }
+}
+
+async fn save_reply(
+    peer: Browser,
+    stream: &mut (impl AsyncRead + Unpin),
+    owner: &Owner,
+    admission: &Admission,
+    expected: UnlockAdmission,
+    port: &mut PortSave,
+    request: &fill::Request,
+) -> io::Result<Option<(Zeroizing<Vec<u8>>, bool)>> {
+    let Some((account, save_request)) = owner.save.as_ref().zip(request.save_request()) else {
+        return Ok(Some((request.failure(ErrorCode::Unauthorized)?, false)));
+    };
+    let prepared = port.prepare(
+        &owner.vault,
+        account,
+        save_request,
+        expected,
+        Instant::now(),
+    );
+    let reply = match prepared {
+        Err(code) => (request.failure(code)?, false),
+        Ok(Prepared::Preview(reply)) => (request.success(reply)?, true),
+        Ok(Prepared::Cancel(reply)) => (request.success(reply)?, true),
+        Ok(Prepared::Commit(commit)) => {
+            if !pause(
+                peer,
+                stream,
+                admission,
+                admission.save_pause(SavePause::Admission),
+            )
+            .await?
+            {
+                return Ok(None);
+            }
+            // A ready EOF or pipelined request retires the port before write admission.
+            let mut unexpected = [0];
+            if stream.read(&mut unexpected).now_or_never().is_some() {
+                return Ok(None);
+            }
+            let outcome = commit.commit(
+                &owner.vault,
+                account,
+                || admission.gate.active(Instant::now),
+                Instant::now,
+            );
+            match outcome {
+                Ok(result) => {
+                    if !pause(
+                        peer,
+                        stream,
+                        admission,
+                        admission.save_pause(SavePause::Ack),
+                    )
+                    .await?
+                    {
+                        return Ok(None);
+                    }
+                    (request.success(result)?, true)
+                }
+                Err(CommitError::Failed(code)) => (request.failure(code)?, false),
+                Err(CommitError::AcknowledgementLost) => return Ok(None),
+            }
+        }
+    };
+    Ok(Some(reply))
 }
 
 async fn pause(

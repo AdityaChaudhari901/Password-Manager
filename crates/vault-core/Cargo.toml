@@ -4,6 +4,9 @@ version = "0.0.1"
 edition = "2024"
 publish = false
 
+[features]
+synthetic-fixture-save = []
+
 [target.'cfg(windows)'.dependencies]
 password-manager-crypto-core = { path = "../crypto-core" }
 getrandom = "=0.4.4"
