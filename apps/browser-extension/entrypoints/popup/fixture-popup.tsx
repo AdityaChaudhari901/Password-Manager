@@ -62,6 +62,7 @@ export function FixturePopup() {
   const [verifiedOrigin, setVerifiedOrigin] = useState<string>();
   const [toolbarConnected, setToolbarConnected] = useState(false);
   const [nativeSaveEnabled, setNativeSaveEnabled] = useState(true);
+  const [submissionOffer, setSubmissionOffer] = useState<string>();
   const [invalidatedSaveToken, setInvalidatedSaveToken] = useState<string>();
   const [previousSaveUnknown, setPreviousSaveUnknown] = useState(false);
   const generation = useRef(0);
@@ -184,6 +185,12 @@ export function FixturePopup() {
           setToolbarConnected(true);
           refresh();
         } else if (
+          hasKeys(message, 'kind', 'id') &&
+          message.kind === 'submission-offer' &&
+          (message.id === null || isFixtureId(message.id))
+        ) {
+          setSubmissionOffer(message.id ?? undefined);
+        } else if (
           hasKeys(message, 'kind') &&
           message.kind === 'save-outcome-unknown'
         ) {
@@ -201,6 +208,7 @@ export function FixturePopup() {
         toolbarReady = false;
         toolbarClosed = true;
         setToolbarConnected(false);
+        setSubmissionOffer(undefined);
         refresh();
       });
       void browser.tabs
@@ -328,6 +336,7 @@ export function FixturePopup() {
           enabled={nativeSaveEnabled}
           ready={toolbarConnected}
           checkingFill={nativeState === 'loading'}
+          submissionOffer={submissionOffer}
           invalidatedToken={invalidatedSaveToken}
           previousSaveUnknown={previousSaveUnknown}
           onSaved={() => refreshRef.current?.()}

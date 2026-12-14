@@ -7,6 +7,7 @@ import {
 } from '../autofill/fill-form';
 import { approvalLifetime } from '../autofill/fill-policy';
 import { observeForms } from '../autofill/launcher';
+import { observeFixtureSubmission } from '../autofill/submission';
 import {
   hasKeys,
   isFixtureId,
@@ -22,6 +23,7 @@ export default defineContentScript({
   main(ctx) {
     const nativeHost = import.meta.env.PASSWORD_MANAGER_NATIVE_FIXTURE_HOST;
     let stop: (() => void) | undefined;
+    let submissions: ReturnType<typeof observeFixtureSubmission> | undefined;
     let revision = 0;
     let intended:
       | { id: string; fields: LoginFields; expires: number }
@@ -39,6 +41,8 @@ export default defineContentScript({
       capture = undefined;
       stop?.();
       stop = undefined;
+      submissions?.stop();
+      submissions = undefined;
     };
     async function check(
       operation: 'fixture:check' | 'fixture:open',
@@ -66,6 +70,11 @@ export default defineContentScript({
       void check('fixture:check').then((allowed) => {
         if (allowed && observed === revision && documentUrl === location.href) {
           stop = observeForms(() => check('fixture:open'));
+          if (nativeHost) {
+            submissions = observeFixtureSubmission((op, id) => {
+              void browser.runtime.sendMessage({ op, id }).catch(() => {});
+            });
+          }
         }
       });
     }
@@ -100,10 +109,20 @@ export default defineContentScript({
         respond(!!intended);
       } else if (nativeHost) {
         if (
-          message.op === 'fixture:save-capture' &&
-          hasKeys(message, 'op', 'id') &&
-          isFixtureId(message.id)
+          message.op === 'fixture:submission-current' &&
+          hasKeys(message, 'op', 'id')
         ) {
+          return respond(submissions?.current(message.id) === true);
+        }
+        if (
+          message.op === 'fixture:save-capture' &&
+          isFixtureId(message.id) &&
+          (hasKeys(message, 'op', 'id') ||
+            (hasKeys(message, 'op', 'id', 'offer') &&
+              isFixtureId(message.offer) &&
+              submissions?.current(message.offer)))
+        ) {
+          submissions?.clear();
           capture = undefined;
           const fields =
             document.visibilityState === 'visible' && getFixtureLogin();

@@ -120,6 +120,10 @@ The owner approved an explicit disposable WXT build that binds one native port t
 
 The owner approved two explicit toolbar actions for one harness-generated login on the existing loopback fixture. Retain the reviewed pair in browser worker memory for one short-lived review. The peer sends metadata for preview and the protected pair only for confirmed commit. The single SQLCipher owner checks the current owner admission, account match, one-use token and expected revision. Use the existing transaction and cancellation behavior. The browser requires a fresh review after an unknown outcome. The dedicated owner accepts a public per-run marker and the fixture caps itself to one record for this exercise. [Approved contract](NATIVE_IPC.md#approved-m34-manual-synthetic-save-and-update)
 
+## M3.4 — Fixture submission-triggered offer
+
+The owner approved a value-free, expiring toolbar hint after an explicit gesture on the disposable fixture's sign-in button. Reuse the verified toolbar capture and confirmation steps. The hint can indicate an opportunity to review. It holds no credential values. Only the opt-in native fixture build can produce it. [Approved submission contract](NATIVE_IPC.md#approved-m34-submission-triggered-save-offer)
+
 ## Dependency and license policy
 
 - For each new or upgraded dependency, record its purpose, upstream source, pinned version and license in the change review. Inspect transitive additions, enabled features, install/build scripts, native binaries and network behavior. Prefer an existing dependency or platform API when it meets the same requirements.

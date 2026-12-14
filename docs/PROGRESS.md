@@ -758,7 +758,7 @@ The native race check prepares competing writes against two separate port review
 
 ## M3.4 — Submission offer review and UI polish
 
-**Status** — The submission offer is awaiting human review of its trigger and trust boundary. The proposed fixture gesture can show a value-free toolbar hint. The user still chooses to review the current synthetic form and explicitly confirms Save or Update. The proposal reuses the existing manual capture and native commit path. [Submission offer review](NATIVE_IPC.md#proposed-m34-submission-triggered-save-offer)
+**Status** — The owner approved the fixture submission trigger and trust boundary. The fixture gesture can show a value-free toolbar hint. The user still chooses to review the current synthetic form and explicitly confirms Save or Update. The approved design reuses the existing manual capture and native commit path. [Submission offer review](NATIVE_IPC.md#approved-m34-submission-triggered-save-offer)
 
 The manual save review now sits near the top of the toolbar popup. It has distinct Save and Update headings, a clearer site and masked account block, and separate emphasis for confirmation, dismissal and the site preference. The inline launcher uses the same green palette. The desktop uses a tinted results pane and highlights the record open in the editor. The UI pass preserves the manual capture and commit checks. [Design direction](../DESIGN.md)
 
@@ -770,4 +770,24 @@ The manual save review now sits near the top of the toolbar popup. It has distin
 | Disposable Edge toolbar rendering | The 336px light review and 265px dark content layout were inspected. The dark layout had no horizontal overflow. Review focused its heading, Tab moved to Save, and opening the review caused zero native writes. |
 | `node tests/native-ipc/browser/native-save.mjs <transport executable> <WXT fixture directory>` | Exit 0 in Edge and Chrome for Testing. Verified manual Save and Update, dismissal, Never, changed-value rejection, cancellation before admission, unknown outcome after a lost acknowledgement and persistence after restart. |
 
-**Next task — Review and approve the M3.4 submission-offer contract.** Implement and verify the two-browser submission journey once that contract is approved. M3.5 remains the next milestone after M3.4.
+**Next task — Implement the approved M3.4 submission offer.** Verify the two-browser submission journey with disposable fixtures. M3.5 follows this slice.
+
+## M3.4 — Fixture sign-in submission offer
+
+**Status** — The focused submission journey passed in disposable Edge and Chrome for Testing on Windows. The broader integration regression remains pending.
+
+A mouse or keyboard activation of the fixture sign-in button can produce a value-free toolbar hint. **Review current login** opens the existing masked review. Confirming **Save** or **Update** is the only path to the revision-checked write. The hint never reads field values and expires with its original document and live connection. The website launcher continues to open the trusted picker. [Approved contract](NATIVE_IPC.md#approved-m34-submission-triggered-save-offer)
+
+| Check | Observed result |
+| --- | --- |
+| First Edge run using the previous WXT bundle | Exit 1 waiting for the new toolbar offer, as expected. |
+| Focused Edge submission and save using the updated WXT bundle | Exit 0. The toolbar offer appeared, opening the review preserved the empty vault, and explicit confirmation created one record. |
+| `node tests/native-ipc/browser/native-offer.mjs <transport executable> <WXT fixture directory>` | Exit 0. Edge mouse submission led to a create, and Chrome keyboard submission led to an update. The badge and masked review left the count and revision unchanged. Scripted confirmation and submission were denied, form replacement cleared the offer, and the same record survived owner restart at revision 2. Review also checked extension storage and the masked popup text. |
+| `node --test tests/fixtures/*.test.mjs packages/types/protocol.test.mjs apps/browser-extension/native-fixture/protocol.test.mjs` | Exit 0 with 33 passed and zero failures or skips. |
+| Extension typecheck, WXT build modes, `pnpm lint` and artifact isolation | Exit 0. The production and standalone development artifacts excluded the submission offer and native messaging permission. The dedicated native fixture artifact included the submission route. |
+
+Edge reports a temporary no-focused-window event while creating its native toolbar popup. The worker keeps only the nonsecret hint briefly while it verifies the popup in the original window. It still immediately invalidates existing credential work. The popup waits for the submission status check before its fill preparation uses the same native connection. A code review also found startup badge cleanup needed to settle every tab operation before displaying a new indicator.
+
+The requested sign-in-field coverage now has a separate review note. The current optional grant remains limited to the disposable loopback fixture. Identifier-first and multi-step pages, per-site grants, and any inline account metadata require separate coverage and trust review. [Sign-in field picker coverage](NATIVE_IPC.md#sign-in-field-picker-coverage-review)
+
+The attempted combined manual and submission regression timed out on a manual review that returned denied. The new submission runner uses its own isolated journey so its result does not depend on that manual test sequence. Offer-specific expiry, frame, navigation, permission withdrawal and worker restart remain to be verified in the wider regression. M3.5 installation work follows the M3.4 regression gate.

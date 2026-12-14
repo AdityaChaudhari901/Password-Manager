@@ -46,6 +46,7 @@ export function NativeSave({
   enabled,
   ready,
   checkingFill,
+  submissionOffer,
   invalidatedToken,
   previousSaveUnknown,
   onSaved,
@@ -54,6 +55,7 @@ export function NativeSave({
   enabled: boolean;
   ready: boolean;
   checkingFill: boolean;
+  submissionOffer?: string;
   invalidatedToken?: string;
   previousSaveUnknown: boolean;
   onSaved: () => void;
@@ -117,7 +119,9 @@ export function NativeSave({
     let next: SaveState = action === 'confirm' ? 'unknown' : 'denied';
     try {
       const result: unknown = await browser.runtime.sendMessage({
-        op: `fixture:native-save-${action}`,
+        ...(action === 'start' && submissionOffer
+          ? { op: 'fixture:native-save-offer', offer: submissionOffer }
+          : { op: `fixture:native-save-${action}` }),
         ...(review &&
           action !== 'start' &&
           action !== 'enable' && { token: review.token }),
@@ -165,7 +169,9 @@ export function NativeSave({
       aria-labelledby="save-heading"
     >
       <h2 ref={heading} id="save-heading" tabIndex={-1}>
-        {reviewValid ? `${reviewAction} this login?` : 'Save login'}
+        {reviewValid || submissionOffer
+          ? `${reviewAction} this login?`
+          : 'Save login'}
       </h2>
       <p
         className="site-notice"
@@ -179,7 +185,9 @@ export function NativeSave({
             ? review?.action === 'update'
               ? 'Replace the saved password in your desktop vault.'
               : 'Keep a copy of this login in your desktop vault.'
-            : notices[state]}
+            : state === 'ready' && submissionOffer
+              ? 'Review the current sign-in form before saving.'
+              : notices[state]}
       </p>
       {reviewValid && review ? (
         <>
@@ -240,12 +248,16 @@ export function NativeSave({
                 ref={trigger}
                 type="button"
                 data-fixture-save-start
+                data-fixture-submission-offer={submissionOffer ? '' : undefined}
+                className={submissionOffer ? 'primary' : undefined}
                 disabled={busy || !ready || checkingFill}
                 onClick={(event) => {
                   if (event.nativeEvent.isTrusted) void run('start');
                 }}
               >
-                Save current login
+                {submissionOffer
+                  ? 'Review current login'
+                  : 'Save current login'}
               </button>
             ) : (
               <button

@@ -2,6 +2,7 @@ import { browser } from 'wxt/browser';
 import {
   approvalLifetime,
   type FillTarget,
+  isFixtureLogin,
   selectPopupContext,
 } from '../autofill/fill-policy';
 import {
@@ -68,14 +69,47 @@ export function installNativeFill(
   let saving: SaveAttempt | undefined;
   let saveOutcomeUnknown = false;
   let boundPopup: PopupBinding | undefined;
+  let submissionOffer: SubmissionOffer | undefined;
+  let checkingOffer: Promise<void> | undefined;
+  let offerSequence = 0;
+  let offerWindowId: number | undefined;
+  let offerFocusTimer: ReturnType<typeof setTimeout> | undefined;
   let popupSequence = 0;
   const popupUrl = browser.runtime.getURL('/popup.html');
   const marker = host.slice(-32);
 
-  function invalidate() {
+  let badgeUpdates = browser.tabs
+    .query({})
+    .then((tabs) =>
+      Promise.allSettled(
+        tabs.map(async ({ id: tabId }) => {
+          if (
+            tabId !== undefined &&
+            (await browser.action.getBadgeText({ tabId })) === 'Save'
+          )
+            await browser.action.setBadgeText({ tabId, text: '' });
+        }),
+      ),
+    )
+    .then(
+      () => {},
+      () => {},
+    );
+
+  function badge(tabId: number, text: string) {
+    badgeUpdates = badgeUpdates
+      .then(() => browser.action.setBadgeText({ tabId, text }))
+      .catch(() => {});
+  }
+
+  function invalidateWork() {
     epoch += 1;
     selection = undefined;
     if (saving) void clearSave(saving, true);
+  }
+  function invalidate() {
+    invalidateWork();
+    clearOffer();
   }
   const getConnection = installFixtureEnrollment(host, invalidate);
   type Connection = NonNullable<ReturnType<typeof getConnection>>;
@@ -83,6 +117,14 @@ export function installNativeFill(
     port: ReturnType<typeof browser.runtime.connect>;
     contextId: string;
     windowId: number;
+  }
+  interface SubmissionOffer {
+    id: string;
+    target: FillTarget;
+    windowId: number;
+    connection: Connection;
+    expires: number;
+    timer: ReturnType<typeof setTimeout>;
   }
   interface Work {
     context: NativeContext;
@@ -105,6 +147,113 @@ export function installNativeFill(
   type Sender = Parameters<
     Parameters<typeof browser.runtime.onMessage.addListener>[0]
   >[1];
+
+  function showOffer(windowId: number, id: string | null) {
+    if (boundPopup?.windowId !== windowId) return;
+    try {
+      boundPopup.port.postMessage({ kind: 'submission-offer', id });
+    } catch {
+      // The popup can close before receiving the indicator.
+    }
+  }
+
+  function clearOffer() {
+    offerSequence += 1;
+    offerWindowId = undefined;
+    const offer = submissionOffer;
+    if (!offer) return;
+    submissionOffer = undefined;
+    clearTimeout(offer.timer);
+    badge(offer.target.tabId, '');
+    showOffer(offer.windowId, null);
+  }
+
+  function sameDocument(target: FillTarget, current?: FillTarget) {
+    return (
+      current?.tabId === target.tabId &&
+      current.documentId === target.documentId &&
+      current.url === target.url
+    );
+  }
+
+  async function currentSubmission(target: FillTarget, id: string) {
+    return (
+      (await browser.tabs
+        .sendMessage(
+          target.tabId,
+          { op: 'fixture:submission-current', id },
+          { documentId: target.documentId },
+        )
+        .catch(() => false)) === true
+    );
+  }
+
+  async function validOffer(windowId: number, id?: string) {
+    const offer = submissionOffer;
+    if (!offer || offer.windowId !== windowId || (id && offer.id !== id))
+      return;
+    if (
+      (await readFixturePreferences()).savePrompts &&
+      sameDocument(offer.target, await currentLogin(windowId)) &&
+      (await currentSubmission(offer.target, offer.id)) &&
+      submissionOffer === offer &&
+      performance.now() < offer.expires &&
+      offer.connection === getConnection()
+    )
+      return offer;
+    if (submissionOffer === offer) clearOffer();
+  }
+
+  async function makeOffer(sender: Sender, id: string) {
+    const connection = getConnection();
+    const windowId = sender.tab?.windowId;
+    const tabId = sender.tab?.id;
+    const documentId = sender.documentId;
+    const url = sender.url;
+    if (
+      !connection ||
+      saving ||
+      windowId === undefined ||
+      tabId === undefined ||
+      !isContextId(documentId) ||
+      url === undefined ||
+      !isFixtureLogin(url)
+    )
+      return;
+    const target = { tabId, documentId, url };
+    const ticket = ++offerSequence;
+    offerWindowId = windowId;
+    const expires = performance.now() + approvalLifetime;
+    if (
+      !(await readFixturePreferences()).savePrompts ||
+      !sameDocument(target, await currentLogin(windowId)) ||
+      ticket !== offerSequence
+    )
+      return;
+    const status = await connection.request('status', {});
+    if (
+      !status?.ok ||
+      connection !== getConnection() ||
+      !sameDocument(target, await currentLogin(windowId)) ||
+      !(await currentSubmission(target, id)) ||
+      performance.now() >= expires ||
+      ticket !== offerSequence ||
+      saving
+    )
+      return;
+    clearOffer();
+    offerWindowId = windowId;
+    submissionOffer = {
+      id,
+      target,
+      windowId,
+      connection,
+      expires,
+      timer: setTimeout(clearOffer, expires - performance.now()),
+    };
+    badge(tabId, 'Save');
+    showOffer(windowId, id);
+  }
 
   function isToolbarSender(sender?: Sender): sender is Sender {
     return (
@@ -218,7 +367,13 @@ export function installNativeFill(
   async function prepare(sender: Sender): Promise<Preparation> {
     const binding = await verifiedPopup(sender);
     if (!binding || saving) return { state: 'denied' };
-    invalidate();
+    // The fixture port accepts one exchange at a time. Let the submission
+    // status check finish before asking for fill candidates.
+    if (checkingOffer) {
+      await checkingOffer;
+      if (boundPopup !== binding || saving) return { state: 'denied' };
+    }
+    invalidateWork();
     const connection = getConnection();
     if (!connection) return { state: 'unavailable' };
     const work = await newWork(binding, connection);
@@ -371,15 +526,34 @@ export function installNativeFill(
     );
   }
 
-  async function startSave(sender: Sender): Promise<SaveResult> {
+  async function startSave(
+    sender: Sender,
+    offerId?: string,
+  ): Promise<SaveResult> {
     const binding = await verifiedPopup(sender);
     if (!binding || saving) return { state: 'denied' };
+    if (checkingOffer) {
+      await checkingOffer;
+      if (boundPopup !== binding || saving) return { state: 'denied' };
+    }
     if (!(await readFixturePreferences()).savePrompts)
       return { state: 'disabled' };
     const connection = getConnection();
     if (!connection) return { state: 'unavailable' };
+    const offer = offerId
+      ? await validOffer(binding.windowId, offerId)
+      : undefined;
+    if (offerId && !offer) return { state: 'denied' };
     const target = await newWork(binding, connection);
     if (!target || !live(target) || saving) return { state: 'denied' };
+    if (
+      offer &&
+      (submissionOffer !== offer ||
+        performance.now() >= offer.expires ||
+        !sameDocument(offer.target, target.context))
+    )
+      return { state: 'denied' };
+    clearOffer();
     const work: SaveAttempt = {
       ...target,
       confirming: false,
@@ -398,16 +572,17 @@ export function installNativeFill(
         };
       if (!(await saveCurrent(work, sender))) return { state: 'denied' };
       saveOutcomeUnknown = false;
-      await toSaveDocument(work, { op: 'fixture:save-capture' }).then(
-        (values) => {
-          if (
-            saving === work &&
-            live(work) &&
-            isFixtureSaveValues(values, marker)
-          )
-            work.values = values;
-        },
-      );
+      await toSaveDocument(work, {
+        op: 'fixture:save-capture',
+        ...(offer && { offer: offer.id }),
+      }).then((values) => {
+        if (
+          saving === work &&
+          live(work) &&
+          isFixtureSaveValues(values, marker)
+        )
+          work.values = values;
+      });
       if (!(await saveCurrent(work, sender)) || !work.values)
         return { state: 'denied' };
       const preview = await connection.request('fixture_save_preview', {
@@ -539,7 +714,23 @@ export function installNativeFill(
   browser.tabs.onActivated.addListener(invalidate);
   browser.tabs.onRemoved.addListener(invalidate);
   browser.tabs.onReplaced.addListener(invalidate);
-  browser.windows.onFocusChanged.addListener(invalidate);
+  browser.windows.onFocusChanged.addListener((windowId) => {
+    invalidateWork();
+    const source = offerWindowId;
+    if (windowId === source || source === undefined) return;
+    clearTimeout(offerFocusTimer);
+    if (windowId !== browser.windows.WINDOW_ID_NONE) {
+      clearOffer();
+      return;
+    }
+    // Edge can report WINDOW_ID_NONE while opening its own toolbar popup.
+    // Only the value-free hint may wait briefly for the verified popup bind.
+    offerFocusTimer = setTimeout(() => {
+      if (offerWindowId !== source) return;
+      if (boundPopup?.windowId !== source) clearOffer();
+      else void validOffer(source).catch(clearOffer);
+    }, 450);
+  });
   browser.tabs.onUpdated.addListener((_tabId, change, tab) => {
     if (tab.active && (change.url !== undefined || change.status === 'loading'))
       invalidate();
@@ -593,9 +784,20 @@ export function installNativeFill(
             contextId: surface.contextId,
             windowId: surface.windowId,
           };
-          invalidate();
+          invalidateWork();
           previous?.port.disconnect();
           port.postMessage({ kind: 'ready' });
+          void Promise.resolve(checkingOffer)
+            .then(() => validOffer(surface.windowId))
+            .then((offer) => {
+              if (
+                offer &&
+                boundPopup?.port === port &&
+                submissionOffer === offer
+              )
+                showOffer(surface.windowId, offer.id);
+            })
+            .catch(() => {});
           if (saveOutcomeUnknown)
             port.postMessage({ kind: 'save-outcome-unknown' });
         })
@@ -603,6 +805,31 @@ export function installNativeFill(
     });
   });
   browser.runtime.onMessage.addListener((message: unknown, sender, respond) => {
+    if (
+      hasKeys(message, 'op', 'id') &&
+      isFixtureId(message.id) &&
+      sender.id === browser.runtime.id &&
+      sender.origin === FIXTURE_ORIGIN &&
+      sender.tab?.incognito === false &&
+      sender.frameId === 0 &&
+      sender.documentLifecycle === 'active'
+    ) {
+      if (message.op === 'fixture:submission-hint' && !checkingOffer) {
+        checkingOffer = makeOffer(sender, message.id)
+          .catch(() => {})
+          .finally(() => {
+            checkingOffer = undefined;
+          });
+      }
+      if (
+        message.op === 'fixture:submission-clear' &&
+        submissionOffer?.id === message.id &&
+        submissionOffer.target.tabId === sender.tab.id &&
+        submissionOffer.target.documentId === sender.documentId
+      )
+        clearOffer();
+      return;
+    }
     if (!isToolbarSender(sender)) return;
     if (hasKeys(message, 'op') && message.op === 'fixture:native-prepare') {
       void prepare(sender).then(respond, () => respond({ state: 'denied' }));
@@ -623,6 +850,12 @@ export function installNativeFill(
       if (message.op === 'fixture:native-save-start') save = startSave(sender);
       if (message.op === 'fixture:native-save-enable')
         save = enableSave(sender);
+    } else if (
+      hasKeys(message, 'op', 'offer') &&
+      message.op === 'fixture:native-save-offer' &&
+      isFixtureId(message.offer)
+    ) {
+      save = startSave(sender, message.offer);
     } else if (hasKeys(message, 'op', 'token') && isFixtureId(message.token)) {
       if (message.op === 'fixture:native-save-dismiss')
         save = dismissSave(sender, message.token, false);
