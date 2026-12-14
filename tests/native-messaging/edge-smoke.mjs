@@ -3,7 +3,6 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -49,6 +48,18 @@ async function evaluate(page, expression) {
   } finally {
     socket.close();
   }
+}
+
+async function waitForHostExit(pid) {
+  await waitFor(() => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      if (error.code === 'ESRCH') return true;
+      throw error;
+    }
+  }, 'the native host to exit');
 }
 
 function createExtension(root, name) {
@@ -119,35 +130,54 @@ try {
   registered = true;
 
   const profile = join(root, 'profile');
-  browser = spawn(
-    edge,
-    [
-      '--headless',
-      '--no-first-run',
-      '--disable-sync',
-      '--disable-background-networking',
-      '--host-resolver-rules=MAP * ~NOTFOUND',
-      '--remote-debugging-address=127.0.0.1',
-      '--remote-debugging-port=0',
-      `--user-data-dir=${profile}`,
-      `--load-extension=${allowed.directory},${denied.directory}`,
-      'about:blank',
-    ],
-    { stdio: 'ignore', windowsHide: true },
-  );
-  await once(browser, 'spawn');
   const portFile = join(profile, 'DevToolsActivePort');
-  const port = await waitFor(
-    () =>
-      existsSync(portFile) &&
-      Number(readFileSync(portFile, 'utf8').split('\n')[0]),
-    'the isolated Edge debugger',
-  );
+  async function launchEdge(previousDebugger) {
+    browser = spawn(
+      edge,
+      [
+        '--headless',
+        '--no-first-run',
+        '--disable-sync',
+        '--disable-background-networking',
+        '--host-resolver-rules=MAP * ~NOTFOUND',
+        '--remote-debugging-address=127.0.0.1',
+        '--remote-debugging-port=0',
+        `--user-data-dir=${profile}`,
+        `--load-extension=${allowed.directory},${denied.directory}`,
+        'about:blank',
+      ],
+      { stdio: 'ignore', windowsHide: true },
+    );
+    await once(browser, 'spawn');
+    return waitFor(() => {
+      try {
+        const descriptor = readFileSync(portFile, 'utf8');
+        const [port, browserPath] = descriptor.split(/\r?\n/);
+        if (
+          descriptor !== previousDebugger &&
+          /^\d{1,5}$/.test(port) &&
+          Number(port) > 0 &&
+          Number(port) <= 65535 &&
+          /^\/devtools\/browser\/[a-f0-9-]+$/.test(browserPath)
+        ) {
+          return descriptor;
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }, 'the isolated Edge debugger');
+  }
+
+  let debuggerDescriptor = await launchEdge();
+
+  function debuggerPort() {
+    return Number(debuggerDescriptor.split('\n')[0]);
+  }
 
   async function openPage(origin) {
     const url = `${origin}probe.html`;
     const response = await fetch(
-      `http://127.0.0.1:${port}/json/new?${encodeURIComponent(url)}`,
+      `http://127.0.0.1:${debuggerPort()}/json/new?${encodeURIComponent(url)}`,
       {
         method: 'PUT',
         signal: AbortSignal.timeout(10_000),
@@ -162,10 +192,10 @@ try {
     throw new Error('Synthetic extension page did not load');
   }
 
-  const page = await openPage(allowed.origin);
-  const messages = await evaluate(
-    page,
-    `new Promise((resolve, reject) => {
+  async function connectProbe(page) {
+    const messages = await evaluate(
+      page,
+      `new Promise((resolve, reject) => {
     const port = globalThis.probePort = chrome.runtime.connectNative(${JSON.stringify(hostName)});
     const replies = [];
     port.onDisconnect.addListener(() => reject(new Error(chrome.runtime.lastError?.message ?? 'Disconnected')));
@@ -176,24 +206,46 @@ try {
     port.postMessage({ version: 1, id: 1, op: 'ping', payload: {} });
     port.postMessage({ version: 1, id: 2, op: 'status', payload: {} });
   })`,
-  );
-  const pid = messages[0].pid;
-  assert.ok(Number.isInteger(pid) && pid > 0);
-  assert.deepEqual(messages, [
-    { version: 1, id: 1, ok: true, result: 'pong', pid },
-    { version: 1, id: 2, ok: true, result: 'synthetic', pid },
-  ]);
-  process.kill(pid, 0);
-  await evaluate(page, 'globalThis.probePort.disconnect()');
-  await waitFor(() => {
+    );
+    const pid = messages[0].pid;
+    assert.ok(Number.isInteger(pid) && pid > 0);
+    assert.deepEqual(messages, [
+      { version: 1, id: 1, ok: true, result: 'pong', pid },
+      { version: 1, id: 2, ok: true, result: 'synthetic', pid },
+    ]);
+    process.kill(pid, 0);
+    return pid;
+  }
+
+  async function closeEdge() {
+    const signal = AbortSignal.timeout(10_000);
+    const [, browserPath] = debuggerDescriptor.split(/\r?\n/);
+    const socket = new WebSocket(
+      `ws://127.0.0.1:${debuggerPort()}${browserPath}`,
+    );
     try {
-      process.kill(pid, 0);
-      return false;
-    } catch (error) {
-      if (error.code === 'ESRCH') return true;
-      throw error;
+      await once(socket, 'open', { signal });
+      const stopped = once(browser, 'exit', { signal });
+      socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+      await stopped;
+    } finally {
+      socket.close();
     }
-  }, 'the native host to exit after disconnect');
+  }
+
+  const page = await openPage(allowed.origin);
+  const pid = await connectProbe(page);
+  await evaluate(page, 'globalThis.probePort.disconnect()');
+  await waitForHostExit(pid);
+
+  const beforeRestart = await connectProbe(page);
+  await closeEdge();
+  await waitForHostExit(beforeRestart);
+  debuggerDescriptor = await launchEdge(debuggerDescriptor);
+  const restartedPage = await openPage(allowed.origin);
+  const afterRestart = await connectProbe(restartedPage);
+  await evaluate(restartedPage, 'globalThis.probePort.disconnect()');
+  await waitForHostExit(afterRestart);
 
   const sendPing = `new Promise((resolve) => {
     chrome.runtime.sendNativeMessage(${JSON.stringify(hostName)}, { version: 1, id: 1, op: 'ping', payload: {} },
@@ -206,11 +258,11 @@ try {
 
   reg('delete', registry, '/f');
   registered = false;
-  const unavailable = await evaluate(page, sendPing);
+  const unavailable = await evaluate(restartedPage, sendPing);
   assert.equal(unavailable.response, null);
   assert.match(unavailable.message, /not found|not registered/i);
   console.log(
-    'Edge verified the listed caller, unlisted rejection, host exit, and removal of the temporary registration.',
+    'Edge verified host exit on disconnect and browser shutdown, fresh connections after reconnect and restart, and denied unlisted or unregistered calls.',
   );
 } finally {
   try {

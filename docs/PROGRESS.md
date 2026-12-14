@@ -626,3 +626,17 @@ The repository lockfile and configured local Cargo cache were inspected. They co
 Cargo’s HTTPS transfers initially timed out. The official archives were retrieved and verified against the registry before the offline build. Missing files in cached Windows dependencies were restored from the already locked archives after checksum verification. The first TLS compile caught a moved value in a reply check and an exit-status formatting error. Code review also led to guarded child entry, revocation priority and separate assertions for chain, pin and server-name denial. The final verification ran with disposable processes in one Windows logon. Cross-logon and remote-origin runtime tests remain open.
 
 **Next task — Review production browser enrollment.** Decide how the desktop authorizes the exact live adapter and service identities and how enrollment survives an update or restart. Vault ownership integration awaits that review.
+
+## M3.2 — Browser enrollment review and Edge lifecycle
+
+**Status** — Edge lifecycle verified on Windows x64 with Edge 159.0.4402.55. A synthetic enrollment demonstration is ready for review. The proposal uses one approval per live port, with both trusted windows confirming locally computed fingerprints for the short-lived leaf and issuer certificates. Restart, disconnect and updates require a fresh approval. Persistent trust requires a signing principal and protected enrollment records that have their own review. [Proposed browser enrollment](NATIVE_IPC.md#proposed-m32-browser-enrollment)
+
+| Check | Observed result |
+| --- | --- |
+| `cargo build -p native-messaging-probe --offline --locked` | Exit 0. Built the existing synthetic host. |
+| `node tests/native-messaging/edge-smoke.mjs` | Exit 0. Observed the old host exit on port disconnect and browser shutdown, and fresh hosts after reconnect and restart of the same disposable profile. The allowlisted extension received synthetic replies. The unlisted extension and removed registration were both denied. |
+| `node --check tests/native-messaging/edge-smoke.mjs`, `pnpm lint`, and `git diff --check` | All exited 0. |
+
+Read-only Chrome setup review found branded Chrome 159.0.8154.59 and no Chrome for Testing binary in the checked locations. Google removed the Edge harness's unpacked-extension flag from branded Chrome. Chrome runtime evidence needs its own disposable setup. The proposal review added exact issuer approval, certificate role checks, a single-use admission gate, and race tests. The Edge harness targets the browser-specific debugger path from the disposable profile when closing it. [Chrome extension loading announcement](https://groups.google.com/a/chromium.org/g/chromium-extensions/c/1-g8EFx2BBY/m/S0ET5wPjCAAJ)
+
+**Next task — Implement the approved synthetic browser enrollment scope once reviewed.** Exercise both trusted windows and fresh approval after disconnect, restart or update. Chrome enrollment and extension update remain unverified by the Edge lifecycle check.
