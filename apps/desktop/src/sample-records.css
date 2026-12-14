@@ -26,6 +26,7 @@
 .sample-records li span {
   font-size: 0.875rem;
   font-weight: 400;
+  color: var(--muted);
 }
 .sample-pages {
   margin-block-start: 1rem;

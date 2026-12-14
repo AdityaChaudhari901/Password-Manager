@@ -159,10 +159,28 @@ export function NativeSave({
   const reviewAction = review?.action === 'update' ? 'Update' : 'Save';
 
   return (
-    <section className="site-panel save-preview" aria-labelledby="save-heading">
+    <section
+      className="site-panel save-preview native-save"
+      data-reviewing={reviewValid || undefined}
+      aria-labelledby="save-heading"
+    >
       <h2 ref={heading} id="save-heading" tabIndex={-1}>
-        {reviewValid ? 'Review login' : 'Save login'}
+        {reviewValid ? `${reviewAction} this login?` : 'Save login'}
       </h2>
+      <p
+        className="site-notice"
+        role="status"
+        data-fixture-save-status
+        data-state={status}
+      >
+        {state === 'working'
+          ? 'Checking the fixture…'
+          : state === 'review'
+            ? review?.action === 'update'
+              ? 'Replace the saved password in your desktop vault.'
+              : 'Keep a copy of this login in your desktop vault.'
+            : notices[state]}
+      </p>
       {reviewValid && review ? (
         <>
           <dl className="preview-account">
@@ -181,7 +199,7 @@ export function NativeSave({
               <span className="sr-only">Hidden password</span>
             </dd>
           </dl>
-          <div className="site-actions">
+          <div className="site-actions native-save-actions">
             <button
               className="primary"
               type="button"
@@ -203,6 +221,7 @@ export function NativeSave({
               Not now
             </button>
             <button
+              className="native-save-never"
               type="button"
               data-fixture-save-never
               onClick={(event) => {
@@ -244,18 +263,6 @@ export function NativeSave({
           </div>
         )
       )}
-      <p
-        className="site-notice"
-        role="status"
-        data-fixture-save-status
-        data-state={status}
-      >
-        {state === 'working'
-          ? 'Checking the fixture…'
-          : state === 'review'
-            ? 'Confirm to write this login to the desktop vault.'
-            : notices[state]}
-      </p>
     </section>
   );
 }

@@ -188,16 +188,21 @@ body {
 
 .preview-vault {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.45fr);
   overflow-wrap: anywhere;
   border: 1px solid var(--line);
-  border-radius: 0.75rem;
+  border-radius: 1rem;
   background: var(--surface);
 }
 
 .preview-list,
 .preview-details {
   padding: clamp(1rem, 3vw, 1.75rem);
+}
+.preview-list {
+  border-start-start-radius: inherit;
+  border-end-start-radius: inherit;
+  background: light-dark(#f5f8f5, #16211d);
 }
 .preview-details {
   border-inline-start: 1px solid var(--line);
@@ -221,9 +226,17 @@ body {
   padding: 0;
   list-style: none;
 }
-.preview-list button {
+.preview-list li > button {
   width: 100%;
   text-align: start;
+  border-color: transparent;
+  padding: 0.7rem 0.85rem;
+}
+.preview-list li > button[aria-pressed="true"],
+.preview-list li > button[data-current] {
+  border-color: var(--line);
+  background: light-dark(#dfede5, #2b473b);
+  color: var(--text);
 }
 .preview button:disabled {
   cursor: wait;
@@ -245,6 +258,10 @@ body {
 @media (max-width: 37rem) {
   .preview-vault {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .preview-list {
+    border-end-start-radius: 0;
+    border-start-end-radius: inherit;
   }
   .preview-details {
     border-inline-start: 0;

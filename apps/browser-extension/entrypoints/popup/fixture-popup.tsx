@@ -322,6 +322,17 @@ export function FixturePopup() {
         </button>
       </header>
 
+      {nativeFixture && (
+        <NativeSave
+          active={activeFixture && mode === 'enabled'}
+          enabled={nativeSaveEnabled}
+          ready={toolbarConnected}
+          checkingFill={nativeState === 'loading'}
+          invalidatedToken={invalidatedSaveToken}
+          previousSaveUnknown={previousSaveUnknown}
+          onSaved={() => refreshRef.current?.()}
+        />
+      )}
       {!nativeFixture && (
         <section className="site-panel" aria-labelledby="vault-heading">
           <div className="site-header">
@@ -461,17 +472,6 @@ export function FixturePopup() {
               'Save previews are off for the fixture. Turn them on in Options.',
             );
           }}
-        />
-      )}
-      {nativeFixture && (
-        <NativeSave
-          active={activeFixture && mode === 'enabled'}
-          enabled={nativeSaveEnabled}
-          ready={toolbarConnected}
-          checkingFill={nativeState === 'loading'}
-          invalidatedToken={invalidatedSaveToken}
-          previousSaveUnknown={previousSaveUnknown}
-          onSaved={() => refreshRef.current?.()}
         />
       )}
       <GeneratorPanel />

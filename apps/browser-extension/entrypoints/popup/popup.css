@@ -262,6 +262,42 @@ input[type="checkbox"] {
   overflow-wrap: anywhere;
 }
 
+.native-save[data-reviewing] {
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+  background: light-dark(#edf4ee, #20332b);
+  padding: 1rem;
+}
+
+.native-save[data-reviewing] h2 {
+  font-size: 1.2rem;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+
+.native-save[data-reviewing] .preview-account {
+  row-gap: 0.4rem;
+  margin-block: 0.85rem;
+  border-block: 1px solid var(--line);
+  padding-block: 0.75rem;
+}
+
+.native-save .preview-account code {
+  font-weight: 650;
+  color: var(--text);
+}
+
+.native-save-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.native-save-actions > .native-save-never {
+  grid-column: 1 / -1;
+  border-color: transparent;
+  color: var(--muted);
+}
+
 .options-form .check-label {
   margin-block-start: 0.75rem;
 }

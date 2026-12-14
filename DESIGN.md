@@ -22,6 +22,8 @@ WCAG 2.2 AA target: keyboard navigation, visible focus, semantic labels, readabl
 
 Design states: onboarding, loading, empty vault, locked, unlocked, no match, disabled site, unsupported form, expired authorization, stale revision, wrong password, missing or incompatible native host, successful save, failed restore, offline and retry. Error copy should explain next action without sensitive details. Navigation/race changes must cancel stale authorization. Do not use color alone to convey state.
 
+The trusted fixture popup puts save review near the top. The review uses a full bordered surface, action-specific heading, verified origin and masked account details. Save or Update and Not now share the main action row. The site preference sits below it. The desktop vault uses a tinted search and results pane beside the record editor, with the current record visibly indicated. The inline launcher uses the same green accent palette.
+
 ## UI review checklist
 
 Check controlled fixtures at narrow extension popup and desktop window sizes, keyboard-only workflows, screen reader, zoom, dark mode, reduced motion, high contrast, and unusual/long content. Use synthetic screenshots only. Impeccable `shape` for new surfaces, `harden` for edge cases, `audit` for accessibility/performance and `polish` after behavior is stable. Verify actual subcommands locally. Accessibility and visual audits supplement rather than replace security tests. Record tokens/component decisions here after real implementation, avoiding a speculative design system.

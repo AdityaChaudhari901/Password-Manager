@@ -238,6 +238,7 @@ export function SampleRecords({
               <li key={record.id}>
                 <button
                   type="button"
+                  data-current={existing?.record.id === record.id || undefined}
                   disabled={working || !!editor}
                   onClick={(event) =>
                     void openRecord(record.id, event.currentTarget)

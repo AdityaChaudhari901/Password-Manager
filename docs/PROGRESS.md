@@ -755,3 +755,19 @@ The disposable extension captures only the harness-generated pair on the approve
 The native race check prepares competing writes against two separate port review states before admitting either write. The toolbar journey exercises the two browsers in sequence because the review depends on a single currently focused browser window. Real-data use and submission-triggered offers retain separate security approval gates.
 
 **Next task — Review the supported M3.4 submission offer.** Establish the supported submission event, trust boundary and invalidation behavior for the disposable fixture before implementing the offer. M3.5 follows that slice.
+
+## M3.4 — Submission offer review and UI polish
+
+**Status** — The submission offer is awaiting human review of its trigger and trust boundary. The proposed fixture gesture can show a value-free toolbar hint. The user still chooses to review the current synthetic form and explicitly confirms Save or Update. The proposal reuses the existing manual capture and native commit path. [Submission offer review](NATIVE_IPC.md#proposed-m34-submission-triggered-save-offer)
+
+The manual save review now sits near the top of the toolbar popup. It has distinct Save and Update headings, a clearer site and masked account block, and separate emphasis for confirmation, dismissal and the site preference. The inline launcher uses the same green palette. The desktop uses a tinted results pane and highlights the record open in the editor. The UI pass preserves the manual capture and commit checks. [Design direction](../DESIGN.md)
+
+| Check | Observed result |
+| --- | --- |
+| `node --test tests/fixtures/*.test.mjs packages/types/protocol.test.mjs apps/browser-extension/native-fixture/protocol.test.mjs` | Exit 0 with 33 passed, zero failed and zero skipped. |
+| `pnpm lint`, desktop and extension typecheck, desktop Vite build and all three WXT build modes | Exit 0. The production and standalone extension artifacts still exclude the native permission, enrollment page and save operations. |
+| `node tests/e2e/desktop-preview.mjs` | Exit 0. Covered focus on open and lock, search and record selection, a 360px viewport and exclusion of preview content from the production desktop build. A dark synthetic preview was also inspected at 1024px. |
+| Disposable Edge toolbar rendering | The 336px light review and 265px dark content layout were inspected. The dark layout had no horizontal overflow. Review focused its heading, Tab moved to Save, and opening the review caused zero native writes. |
+| `node tests/native-ipc/browser/native-save.mjs <transport executable> <WXT fixture directory>` | Exit 0 in Edge and Chrome for Testing. Verified manual Save and Update, dismissal, Never, changed-value rejection, cancellation before admission, unknown outcome after a lost acknowledgement and persistence after restart. |
+
+**Next task — Review and approve the M3.4 submission-offer contract.** Implement and verify the two-browser submission journey once that contract is approved. M3.5 remains the next milestone after M3.4.

@@ -4,16 +4,16 @@ const styles = new CSSStyleSheet();
 styles.replaceSync(`
   :host { all: initial; position: fixed; z-index: 2147483646; color-scheme: light dark; }
   button { display: grid; place-items: center; inline-size: 28px; block-size: 28px;
-    background: #f7f8f4; color: #135d49; border: 1px solid #135d49; border-radius: 6px;
+    background: #e8f3ed; color: #135d49; border: 1px solid #537f69; border-radius: 9px;
     padding: 0; cursor: pointer; }
   button:hover { background: #deeee5; }
   button:focus-visible { outline: 2px solid #096b57; outline-offset: 2px; }
   span { position: relative; inline-size: 8px; block-size: 8px; border: 2px solid currentColor;
     border-radius: 50%; transform: translateX(-3px); }
   span::after { content: ''; position: absolute; inset-inline-start: 7px; inset-block-start: 3px;
-    inline-size: 7px; block-size: 2px; background: currentColor; }
+    inline-size: 7px; block-size: 2px; background: currentColor; border-radius: 1px; }
   @media (prefers-color-scheme: dark) {
-    button { background: #182420; color: #94dcc0; border-color: #94dcc0; }
+    button { background: #20332b; color: #a5e8d2; border-color: #78a692; }
     button:hover { background: #2b473b; }
     button:focus-visible { outline-color: #a5e8d2; }
   }
