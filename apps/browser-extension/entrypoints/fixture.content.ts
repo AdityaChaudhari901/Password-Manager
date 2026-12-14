@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import type { LoginFields } from '../autofill/detector';
+import { findIdentifierFields, type LoginFields } from '../autofill/detector';
 import {
   fillFixtureLogin,
   getFixtureLogin,
@@ -14,7 +14,11 @@ import {
   isFixtureSaveValues,
   isFixtureValues,
 } from '../native-fixture/protocol';
-import { FIXTURE_MATCHES, isEnabledFixture } from '../site-access';
+import {
+  FIXTURE_MATCHES,
+  isEnabledFixture,
+  isFixtureIdentifier,
+} from '../site-access';
 
 export default defineContentScript({
   matches: FIXTURE_MATCHES,
@@ -69,8 +73,15 @@ export default defineContentScript({
       const documentUrl = location.href;
       void check('fixture:check').then((allowed) => {
         if (allowed && observed === revision && documentUrl === location.href) {
-          stop = observeForms(() => check('fixture:open'));
-          if (nativeHost) {
+          const identifier = isFixtureIdentifier(documentUrl);
+          stop = observeForms(
+            () =>
+              revision === observed && location.href === documentUrl
+                ? check('fixture:open')
+                : Promise.resolve(false),
+            identifier ? findIdentifierFields : undefined,
+          );
+          if (nativeHost && !identifier) {
             submissions = observeFixtureSubmission((op, id) => {
               void browser.runtime.sendMessage({ op, id }).catch(() => {});
             });
@@ -84,6 +95,7 @@ export default defineContentScript({
     >[0] = (message, sender, respond) => {
       if (
         !ctx.isValid ||
+        isFixtureIdentifier(location.href) ||
         sender.id !== browser.runtime.id ||
         sender.tab !== undefined ||
         sender.url !== `${browser.runtime.getURL('/')}background.js` ||

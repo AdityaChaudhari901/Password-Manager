@@ -26,6 +26,8 @@ The trusted fixture popup puts save review near the top. The review uses a full 
 
 The fixture submission offer uses a short toolbar indicator and a single Review current login button. The website launcher remains a direct path to the trusted surface. The account preview and explicit Save or Update stay in that surface.
 
+On the identifier-only fixture, the toolbar shows the verified site beneath **Continue to the password step**. The page's Continue link is the next action. Account selection remains on the reviewed login route.
+
 ## UI review checklist
 
 Check controlled fixtures at narrow extension popup and desktop window sizes, keyboard-only workflows, screen reader, zoom, dark mode, reduced motion, high contrast, and unusual/long content. Use synthetic screenshots only. Impeccable `shape` for new surfaces, `harden` for edge cases, `audit` for accessibility/performance and `polish` after behavior is stable. Verify actual subcommands locally. Accessibility and visual audits supplement rather than replace security tests. Record tokens/component decisions here after real implementation, avoiding a speculative design system.

@@ -130,6 +130,10 @@ Build the synthetic desktop installer through a separate, opt-in Tauri NSIS conf
 
 Use that same disposable browser runner for an interactive developer demo. It accepts a matching stage package, keeps its own temporary profile and vault lifetime, and prepopulates only the harness-generated login. The developer triggers the visible sign-in, review and save actions.
 
+## M3.5 — Identifier-first fixture launcher
+
+The owner approved a launcher on the exact disposable identifier route. Use the existing loopback grant and launcher surface. Require one visible editable identifier field and verify that its top-level document is still active before opening the popup. The popup offers guidance for continuing to the existing login page. The link carries no field values. [Approved launcher slice](NATIVE_IPC.md#approved-identifier-first-launcher-slice)
+
 ## Dependency and license policy
 
 - For each new or upgraded dependency, record its purpose, upstream source, pinned version and license in the change review. Inspect transitive additions, enabled features, install/build scripts, native binaries and network behavior. Prefer an existing dependency or platform API when it meets the same requirements.

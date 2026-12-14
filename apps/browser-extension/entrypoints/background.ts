@@ -19,6 +19,7 @@ import {
   FIXTURE_MATCHES,
   FIXTURE_ORIGIN,
   isEnabledFixture,
+  isFixtureIdentifier,
   readMode,
 } from '../site-access';
 
@@ -47,24 +48,25 @@ export default defineBackground(() => {
       active: true,
       lastFocusedWindow: true,
     });
+    const url = tab?.url;
     if (
       tab?.id === undefined ||
       tab.incognito ||
       (popupWindowId !== undefined && tab.windowId !== popupWindowId) ||
-      !isFixtureLogin(tab.url ?? '')
+      !url ||
+      !isFixtureLogin(url)
     )
       return;
+    return currentTopDocument(tab.id, url);
+  }
+
+  async function currentTopDocument(tabId: number, url: string) {
     const [frame] = await browser.scripting.executeScript({
-      target: { tabId: tab.id, frameIds: [0] },
+      target: { tabId, frameIds: [0] },
       func: () => location.href,
     });
-    if (
-      frame?.frameId === 0 &&
-      frame.documentId &&
-      typeof frame.result === 'string' &&
-      frame.result === tab.url
-    ) {
-      return { tabId: tab.id, documentId: frame.documentId, url: frame.result };
+    if (frame?.frameId === 0 && frame.documentId && frame.result === url) {
+      return { tabId, documentId: frame.documentId, url };
     }
   }
 
@@ -139,18 +141,25 @@ export default defineBackground(() => {
         const registered = await browser.scripting.getRegisteredContentScripts({
           ids: [scriptId],
         });
-        if (mode === 'enabled' && registered.length === 0) {
-          await browser.scripting.registerContentScripts([
-            {
-              id: scriptId,
-              js: ['content-scripts/fixture.js'],
-              matches: FIXTURE_MATCHES,
-              allFrames: false,
-              persistAcrossSessions: false,
-              runAt: 'document_idle',
-            },
-          ]);
-        } else if (mode !== 'enabled') {
+        const [active] = registered;
+        if (mode === 'enabled') {
+          const script = {
+            id: scriptId,
+            js: ['content-scripts/fixture.js'],
+            matches: FIXTURE_MATCHES,
+            allFrames: false,
+            persistAcrossSessions: false,
+            runAt: 'document_idle' as const,
+          };
+          if (!active) {
+            await browser.scripting.registerContentScripts([script]);
+          } else if (
+            active.matches?.length !== FIXTURE_MATCHES.length ||
+            FIXTURE_MATCHES.some((match) => !active.matches?.includes(match))
+          ) {
+            await browser.scripting.updateContentScripts([script]);
+          }
+        } else {
           if (registered.length)
             await browser.scripting.unregisterContentScripts({
               ids: [scriptId],
@@ -221,7 +230,12 @@ export default defineBackground(() => {
         return false;
       if (message === 'fixture:check') return true;
       const tab = await browser.tabs.get(sender.tab.id);
-      if (!tab.active || tab.url !== sender.url) return false;
+      if (!tab.active || !tab.url || tab.url !== sender.url) return false;
+      if (isFixtureIdentifier(tab.url)) {
+        const document = await currentTopDocument(sender.tab.id, tab.url);
+        if (!document || document.documentId !== sender.documentId)
+          return false;
+      }
       await browser.action.openPopup({ windowId: tab.windowId });
       return true;
     })().then(respond, () => respond(false));

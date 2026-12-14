@@ -811,3 +811,15 @@ Added `pnpm demo:windows-fixture <staged package>` to open the approved disposab
 `node --check scripts/demo-windows-fixture.mjs`, `node --check tests/native-ipc/browser/native-wxt.mjs`, `pnpm lint` and `git diff --check` exited 0. Biome checked 59 files. Browser launch and interaction remain part of the deferred verification pass.
 
 The review now has two specific decision points. An identifier-only synthetic page can exercise field-side launcher placement and trusted popup navigation before any broader site rollout. The installed-host work first needs proof of the application-specific Windows principal and live connection in both browsers using fixed synthetic status responses. Connecting that channel to the vault requires a separate approval. [Proposed picker and installed identity gates](NATIVE_IPC.md#sign-in-field-picker-coverage-review)
+
+## M3.5 — Email-first fixture launcher
+
+**Status** — The owner approved the identifier-first fixture. Implemented the field-side launcher on `/identifier` under the existing loopback grant. One visible, editable username field qualifies. The launcher rechecks the field on activation, and the background verifies the current top-level document before opening the toolbar. The toolbar shows the fixture origin and password-step guidance. Continue opens `/login` without carrying the email. The existing login route is the credential-bearing step. [Approved launcher](NATIVE_IPC.md#approved-identifier-first-launcher-slice)
+
+| Check | Observed result |
+| --- | --- |
+| `pnpm lint` and `pnpm --filter browser-extension typecheck` | Exit 0. Biome checked 59 files. Typecheck also verified the registered content script shape used to update existing fixture registrations. |
+| Production and standalone development WXT builds | Exit 0. The identifier guidance was present in the development artifact and absent from the production artifact. The development optional host grant remained exactly `http://127.0.0.1:4174/*` and incognito access remained disabled. |
+| `powershell -NoProfile -File scripts/build-windows-fixture.ps1` | Exit 0. The native fixture package built and passed its manifest and generated host checks. |
+
+Browser interaction, keyboard checks and the ambiguous-field and navigation cases remain queued for the combined verification pass. Installed host identity evidence and real-site permission review remain separate gates. [Development instructions](WINDOWS_DEV.md#interactive-browser-demo) · [Installed vault connection gate](NATIVE_IPC.md#installed-vault-connection-decision-gate)

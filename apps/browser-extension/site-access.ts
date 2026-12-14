@@ -1,11 +1,16 @@
 export const FIXTURE_ORIGIN = 'http://127.0.0.1:4174';
 export const FIXTURE_PERMISSION = { origins: [`${FIXTURE_ORIGIN}/*`] };
-export const FIXTURE_ROUTES = ['/login', '/signup'];
+const identifierPath = '/identifier';
+export const FIXTURE_ROUTES = ['/login', '/signup', identifierPath];
 export const FIXTURE_MATCHES = FIXTURE_ROUTES.map(
   (route) => FIXTURE_ORIGIN + route,
 );
 
 export type SiteMode = 'disabled' | 'enabled' | 'blocked';
+
+export function isFixtureIdentifier(url: string): boolean {
+  return url === FIXTURE_ORIGIN + identifierPath;
+}
 
 export interface SiteAccess {
   read(): Promise<unknown>;
@@ -30,7 +35,8 @@ export function isEnabledFixture(
     !target.username &&
     !target.password &&
     !target.search &&
-    FIXTURE_ROUTES.includes(target.pathname)
+    FIXTURE_ROUTES.includes(target.pathname) &&
+    (target.pathname !== identifierPath || isFixtureIdentifier(url))
   );
 }
 

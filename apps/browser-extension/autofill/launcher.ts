@@ -19,7 +19,10 @@ styles.replaceSync(`
   }
 `);
 
-export function observeForms(openSelector: () => Promise<boolean>): () => void {
+export function observeForms(
+  openSelector: () => Promise<boolean>,
+  findFields = findPasswordFields,
+): () => void {
   const launchers = new Map<HTMLInputElement, HTMLElement>();
   const owned = new WeakSet<Node>();
   let scanTimer = 0;
@@ -56,7 +59,7 @@ export function observeForms(openSelector: () => Promise<boolean>): () => void {
   }
 
   function scan() {
-    const found = new Set(findPasswordFields(document));
+    const found = new Set(findFields(document));
     for (const [input, launcher] of launchers) {
       if (!found.has(input) || !launcher.isConnected) {
         launcher.remove();
@@ -83,7 +86,7 @@ export function observeForms(openSelector: () => Promise<boolean>): () => void {
       button.title = 'Open password manager';
       button.append(document.createElement('span'));
       button.addEventListener('click', (event) => {
-        if (!event.isTrusted || !input.isConnected) return;
+        if (!event.isTrusted || !findFields(document).includes(input)) return;
         void openSelector().then((opened) => {
           if (!opened)
             button.title = 'Open Password Manager from the browser toolbar';
@@ -112,10 +115,12 @@ export function observeForms(openSelector: () => Promise<boolean>): () => void {
       'id',
       'name',
       'for',
+      'form',
       'open',
       'style',
       'class',
       'aria-hidden',
+      'aria-disabled',
       'hidden',
       'readonly',
       'disabled',

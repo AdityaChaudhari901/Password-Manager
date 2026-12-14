@@ -18,6 +18,7 @@ import {
 import {
   enableFixture,
   FIXTURE_ORIGIN,
+  isFixtureIdentifier,
   readMode,
   restrictFixture,
   type SiteMode,
@@ -53,6 +54,7 @@ export function FixturePopup() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [activeFixture, setActiveFixture] = useState(false);
+  const [identifierStep, setIdentifierStep] = useState(false);
   const [approval, setApproval] = useState<string>();
   const [fillNotice, setFillNotice] = useState('');
   const [scenario, setScenario] = useState<FixtureScenario>();
@@ -77,6 +79,7 @@ export function FixturePopup() {
       setApproval(undefined);
       setFillNotice('');
       setSaveContext(undefined);
+      setIdentifierStep(false);
       if (nativeFixture) {
         setNativeState('loading');
         setNativeChoice(undefined);
@@ -98,6 +101,11 @@ export function FixturePopup() {
               (nativeFixture || preferences.scenario === 'ready');
             const supported = ready && isFixtureLogin(url);
             setActiveFixture(supported);
+            setIdentifierStep(
+              current === 'enabled' &&
+                tabs[0]?.incognito === false &&
+                isFixtureIdentifier(url),
+            );
             if (
               !nativeFixture &&
               preferences.savePrompts &&
@@ -330,6 +338,19 @@ export function FixturePopup() {
         </button>
       </header>
 
+      {identifierStep && (
+        <section
+          className="site-panel"
+          aria-labelledby="identifier-step-heading"
+        >
+          <h2 id="identifier-step-heading">Continue to the password step</h2>
+          <code className="site-origin">{FIXTURE_ORIGIN}</code>
+          <p className="site-description">
+            Use Continue on the sign-in page, then open Password Manager beside
+            the password field.
+          </p>
+        </section>
+      )}
       {nativeFixture && (
         <NativeSave
           active={activeFixture && mode === 'enabled'}
@@ -369,8 +390,10 @@ export function FixturePopup() {
             {mode}
           </span>
         </div>
-        <code className="site-origin">{FIXTURE_ORIGIN}</code>
-        {mode !== 'loading' && (
+        {!identifierStep && (
+          <code className="site-origin">{FIXTURE_ORIGIN}</code>
+        )}
+        {mode !== 'loading' && !identifierStep && (
           <p className="site-description">
             {mode === 'unavailable'
               ? 'Site settings could not be read. Reopen the popup to try again.'

@@ -54,6 +54,26 @@ export function findPasswordFields(document: Document): HTMLInputElement[] {
   return targets;
 }
 
+export function findIdentifierFields(document: Document): HTMLInputElement[] {
+  const forms = document.forms;
+  const inputs = document.getElementsByTagName('input');
+  if (forms.length !== 1 || inputs.length !== 1) return [];
+  const form = forms.item(0);
+  const input = inputs.item(0);
+  if (
+    !form ||
+    !input ||
+    !form.contains(input) ||
+    input.form !== form ||
+    input.autocomplete !== 'username' ||
+    !['text', 'email'].includes(input.type) ||
+    input.closest('[aria-disabled="true"]') ||
+    !describe(input).usable
+  )
+    return [];
+  return [input];
+}
+
 export interface LoginFields {
   form: HTMLFormElement;
   username: HTMLInputElement;

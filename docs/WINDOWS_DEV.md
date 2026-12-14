@@ -35,6 +35,8 @@ pnpm demo:windows-fixture $package
 
 The demo opens a fresh Edge profile, runs the existing fixture enrollment, and prepopulates a generated login in the local sign-in form. Choose **Sign in**, open the extension toolbar, then choose **Review current login** and **Save**. To try both browsers, configure `PASSWORD_MANAGER_CHROME_FOR_TESTING` as described below and add `--both`. The second browser receives a different sample password for the same synthetic account, so reviewing it after the first save offers **Update**.
 
+To try the email-first launcher, open `http://127.0.0.1:4174/identifier` in a separate tab in that disposable profile. Use the key icon beside the email field to open the toolbar guidance. The Continue link opens a new login document without transferring the email. [Identifier-first fixture contract](NATIVE_IPC.md#approved-identifier-first-launcher-slice)
+
 Press Enter or Ctrl+C in the terminal to close the demo. The terminal prompt also expires after 90 seconds. The runner owns the browser profile, host registration and disposable vault for the session. Each new session starts with a fresh fixture vault.
 
 ## Browser verification

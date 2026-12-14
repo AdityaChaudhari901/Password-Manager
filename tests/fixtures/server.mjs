@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 
 const pages = new Map(
-  ['login', 'signup'].map((name) => [
+  ['identifier', 'login', 'signup'].map((name) => [
     `/${name}`,
     readFileSync(new URL(`./${name}.html`, import.meta.url)),
   ]),
@@ -32,6 +32,8 @@ export function startFixtures(port) {
 
 if (import.meta.main) {
   startFixtures(4174).once('listening', () => {
-    console.log('Synthetic fixtures: http://127.0.0.1:4174/login and /signup');
+    console.log(
+      'Synthetic fixtures: http://127.0.0.1:4174/identifier, /login and /signup',
+    );
   });
 }
