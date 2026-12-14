@@ -11,7 +11,8 @@
     "typecheck": "pnpm -r typecheck",
     "test": "node --test tests/fixtures/*.test.mjs packages/types/protocol.test.mjs",
     "test:e2e": "node tests/e2e/edge-fill.mjs",
-    "build": "pnpm --filter browser-extension build && pnpm --filter desktop tauri build --no-bundle -- --locked"
+    "build": "pnpm --filter browser-extension build && pnpm --filter desktop tauri build --no-bundle -- --locked",
+    "build:windows-dev-installer": "pnpm --filter desktop tauri build --config src-tauri/tauri.dev-installer.conf.json -- --offline --locked"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10"

@@ -124,6 +124,10 @@ The owner approved two explicit toolbar actions for one harness-generated login 
 
 The owner approved a value-free, expiring toolbar hint after an explicit gesture on the disposable fixture's sign-in button. Reuse the verified toolbar capture and confirmation steps. The hint can indicate an opportunity to review. It holds no credential values. Only the opt-in native fixture build can produce it. [Approved submission contract](NATIVE_IPC.md#approved-m34-submission-triggered-save-offer)
 
+## M3.5 — Windows development artifacts
+
+Build the synthetic desktop installer through a separate, opt-in Tauri NSIS configuration. Keep current-user installation and use the Windows machine's existing WebView2 runtime. Stage the native browser fixture and generated extension together under one fresh host name. The disposable browser runner owns registration and cleanup. Persistent host registration, production signing and shared installed vault ownership follow their review gates. [Windows development setup](WINDOWS_DEV.md)
+
 ## Dependency and license policy
 
 - For each new or upgraded dependency, record its purpose, upstream source, pinned version and license in the change review. Inspect transitive additions, enabled features, install/build scripts, native binaries and network behavior. Prefer an existing dependency or platform API when it meets the same requirements.

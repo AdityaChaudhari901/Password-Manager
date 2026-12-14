@@ -1,0 +1,12 @@
+{
+  "productName": "Password Manager Fixture Desktop",
+  "identifier": "dev.localfirst.passwordmanager.fixture-desktop",
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "windows": {
+      "webviewInstallMode": { "type": "skip" },
+      "nsis": { "installMode": "currentUser" }
+    }
+  }
+}

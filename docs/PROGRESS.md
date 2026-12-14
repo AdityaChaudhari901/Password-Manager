@@ -791,3 +791,15 @@ Edge reports a temporary no-focused-window event while creating its native toolb
 The requested sign-in-field coverage now has a separate review note. The current optional grant remains limited to the disposable loopback fixture. Identifier-first and multi-step pages, per-site grants, and any inline account metadata require separate coverage and trust review. [Sign-in field picker coverage](NATIVE_IPC.md#sign-in-field-picker-coverage-review)
 
 The attempted combined manual and submission regression timed out on a manual review that returned denied. The new submission runner uses its own isolated journey so its result does not depend on that manual test sequence. Offer-specific expiry, frame, navigation, permission withdrawal and worker restart remain to be verified in the wider regression. M3.5 installation work follows the M3.4 regression gate.
+
+## M3.5 — Windows development build preparation
+
+The owner requested feature implementation first and a combined testing and bug-fix pass afterward. Build preparation can advance independently of installed-host integration. Added an opt-in per-user installer configuration with its own development identity and a separate staging command for the existing disposable browser fixture. The ordinary desktop build retains its original configuration. [Windows development setup](WINDOWS_DEV.md)
+
+| Build check | Observed result |
+| --- | --- |
+| `powershell -NoProfile -File scripts/build-windows-fixture.ps1` from an x64 Visual Studio developer shell | Exit 0 with the existing offline Cargo cache and an installed pnpm. Produced a fresh package containing the fixture executable, matching unpacked extension and `fixture.json`. The staged manifest check passed. Cargo emitted the existing OpenSSL `LNK4099` warning. |
+| `pnpm build:windows-dev-installer` from an x64 Visual Studio developer shell | Exit 0. Produced `target/release/bundle/nsis/Password Manager Fixture Desktop_0.0.1_x64-setup.exe` (3.78 MiB). Tauri downloaded and hash-checked its versioned NSIS and helper archives in its local bundling cache. No installer was run. |
+| PowerShell parsing and `pnpm lint` | Exit 0. The staging script parsed and Biome checked 58 files. |
+
+The working session did not run browser flows or install a package. Persistent native host registration, installed vault ownership and the previously recorded browser regression remain gated.
