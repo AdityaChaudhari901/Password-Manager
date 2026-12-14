@@ -6,6 +6,7 @@
       "apps/**/*.css",
       "packages/**/*.ts",
       "packages/**/*.mjs",
+      "scripts/**/*.mjs",
       "tests/**/*.mjs",
       "!!**/.wxt",
       "!!**/.output",

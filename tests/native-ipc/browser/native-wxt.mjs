@@ -298,9 +298,9 @@ async function expectNativeFill(login, digest) {
   );
 }
 
-async function runNativeJourney(exercise) {
+async function runNativeJourney(exercise, args = process.argv.slice(2)) {
   assert.equal(process.platform, 'win32');
-  const [, , binary, directory, mode] = process.argv;
+  const [binary, directory, mode] = args;
   assert.ok(
     isAbsolute(binary ?? '') &&
       isAbsolute(directory ?? '') &&

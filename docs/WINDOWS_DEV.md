@@ -24,6 +24,21 @@ powershell -NoProfile -File scripts/build-windows-fixture.ps1
 
 The script compiles the locked native fixture without running it, builds the matching development extension, and stages both under a new `.output/windows-fixture-<id>` directory. It prints the directory after checking the extension manifest and generated host name. The folder contains `fixture.json`, `transport.exe`, and the unpacked `extension` directory.
 
+## Interactive browser demo
+
+Open the staged package from an interactive terminal:
+
+```powershell
+$package = 'D:\path\to\Password-Manager\.output\windows-fixture-<id>'
+pnpm demo:windows-fixture $package
+```
+
+The demo opens a fresh Edge profile, runs the existing fixture enrollment, and prepopulates a generated login in the local sign-in form. Choose **Sign in**, open the extension toolbar, then choose **Review current login** and **Save**. To try both browsers, configure `PASSWORD_MANAGER_CHROME_FOR_TESTING` as described below and add `--both`. The second browser receives a different sample password for the same synthetic account, so reviewing it after the first save offers **Update**.
+
+Press Enter or Ctrl+C in the terminal to close the demo. The terminal prompt also expires after 90 seconds. The runner owns the browser profile, host registration and disposable vault for the session. Each new session starts with a fresh fixture vault.
+
+## Browser verification
+
 When ready for browser verification, use the staged files from the repository root:
 
 ```powershell

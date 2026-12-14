@@ -803,3 +803,11 @@ The owner requested feature implementation first and a combined testing and bug-
 | PowerShell parsing and `pnpm lint` | Exit 0. The staging script parsed and Biome checked 58 files. |
 
 The working session did not run browser flows or install a package. Persistent native host registration, installed vault ownership and the previously recorded browser regression remain gated.
+
+## M3.5 — Interactive development demo and connection review
+
+Added `pnpm demo:windows-fixture <staged package>` to open the approved disposable setup interactively. It resolves the generated package, reuses the fixture's temporary registration and enrollment, and presents an invented login for the developer to submit and review. It uses its own short-lived vault. The packaged desktop and the demo fixture still have separate owners. [Development demo instructions](WINDOWS_DEV.md#interactive-browser-demo)
+
+`node --check scripts/demo-windows-fixture.mjs`, `node --check tests/native-ipc/browser/native-wxt.mjs`, `pnpm lint` and `git diff --check` exited 0. Biome checked 59 files. Browser launch and interaction remain part of the deferred verification pass.
+
+The review now has two specific decision points. An identifier-only synthetic page can exercise field-side launcher placement and trusted popup navigation before any broader site rollout. The installed-host work first needs proof of the application-specific Windows principal and live connection in both browsers using fixed synthetic status responses. Connecting that channel to the vault requires a separate approval. [Proposed picker and installed identity gates](NATIVE_IPC.md#sign-in-field-picker-coverage-review)
