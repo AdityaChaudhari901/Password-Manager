@@ -863,3 +863,25 @@ The read-only observer now has an installed-launch mode requiring the exact inst
 | `cargo fmt -p native-messaging-probe -- --check`, `pnpm lint`, `git diff --check`, and runbook PowerShell parsing | Exit 0. Biome checked 61 files. The parser accepted all three PowerShell blocks without executing the guest operations. |
 
 **Next gate** — Use a disposable guest with installed Chrome Stable and Edge. Verify the signed alias launches the probe in both browsers, receives `pong`, presents the expected Windows identity, and exits on disconnect. The positive identity path remains unverified. Vault IPC design follows the signed browser evidence and requires its own review.
+
+## M3.5 — Local Windows guest bring-up
+
+The owner approved installing VirtualBox for the synthetic signed launch. The Oracle base installer matched the published SHA-256 and validated as signed by Oracle America. The base application installed with MSI exit 0 and reported `7.2.22r175245`. [Oracle download and checksums](https://www.oracle.com/virtualization/technologies/vm/downloads/virtualbox-downloads.html)
+
+The disposable guest uses a dedicated dynamic virtual disk, 4 GiB RAM, three vCPUs, UEFI Secure Boot and virtual TPM 2.0. It powered on headlessly with all eight virtual network adapters disabled. Shared clipboard and drag-and-drop were disabled. The read-only virtual optical drive opened successfully with the synthetic probe, observer, Microsoft SDK SignTool and the signature-verified offline Chrome Stable installer.
+
+The official Windows 11 Enterprise evaluation ISO downloaded completely, measured 8,225,329,152 bytes and had SHA-256 `BC3F24086EBADC94489066B5AD78089E2CF5C3491E90E790BB81A2B199C10E38`. On the initial two-vCPU run the guest stalled at EFI `DXE_AP` before creating a framebuffer. Three vCPUs reached the Windows installation media boot prompt. [Microsoft evaluation media](https://www.microsoft.com/en-us/evalcenter/download-windows-11-enterprise) · [VirtualBox two-vCPU firmware issue](https://github.com/VirtualBox/virtualbox/issues/799)
+
+Windows Setup installed Enterprise Evaluation 26H2 build 26300.9457 on the guest's 76 GiB virtual disk. Its initial restart stalled after disk writes stopped. The VM booted from its virtual disk after a guest-only power cycle and finished first-run setup using Windows' offline local-account flow. Captured the `Clean offline Windows guest` snapshot before signing the synthetic probe. The offline evaluation displayed a license-expired watermark and powered off once before first-run setup was complete. Starting the guest again reached the setup screens.
+
+| Signed launch check | Observed result |
+| --- | --- |
+| Guest-local signing and installation | SignTool reported successful SHA-256 signing and verification. `Add-AppxPackage` succeeded in the browser account, and both exact-origin HKCU fixture registrations reported success. |
+| Installed Chrome Stable 159.0.8154.59 | The fixture extension loaded. The `runtime.connectNative` port disconnected with `Error when communicating with the native messaging host.` before returning `pong`. |
+| Installed Edge 152.0.4191.66, bundled with the evaluation image | The same error appeared before `pong`. |
+| Installed Edge Stable 159.0.4402.55, updated offline | Windows Installer recorded status 0 and `edge://version` confirmed the running build. The same native messaging error appeared before `pong`. |
+| Windows AppModel Runtime events | Event 201 recorded the creation of the signed package's probe process for all three attempts (guest local times 19:13:31, 19:17:45 and 19:31:04). The log also showed AppX container creation and teardown for the last launch. These events establish activation. The browsers returned no PID or reply, so the live AppContainer SID, standard-stream exchange and intentional disconnect behavior remain unverified. |
+
+Guest shutdown and snapshot restore both exited 0. VirtualBox reports the VM saved at `Clean offline Windows guest`, before guest signing, browser fixture registration, and the test browser installations.
+
+**Next gate** — Diagnose the interval between package activation and loss of the native messaging stream using the synthetic probe. Re-run the installed Chrome and Edge acceptance after a supported resolution. The adapter stays fixture-only while the launch gate is open.
