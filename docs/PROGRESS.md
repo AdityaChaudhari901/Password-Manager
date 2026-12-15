@@ -848,3 +848,18 @@ Browser interaction, keyboard checks and the ambiguous-field and navigation case
 | `pnpm lint`, Node syntax and `git diff --check` | Exit 0. Biome checked 61 files. |
 
 The next approval covers signing and installing only the synthetic probe inside a disposable Windows environment. The next evidence is an actual alias launch with a fixed native messaging reply and the expected live package principal in both installed browsers. The desktop vault stays outside this proof.
+
+## M3.5 — Signed browser launch preparation
+
+**Status** — The signed launch requires a disposable Windows guest. The available workstation reports Home Single Language (`CoreSingleLanguage`, build 26300). The local check found zero Windows Sandbox executables and zero VM commands among Hyper-V, VirtualBox, VMware and QEMU. Microsoft lists Windows Home as unsupported for Windows Sandbox. The probe remains unsigned and the workstation certificate stores and browser registration were untouched. [Sandbox edition support](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/#windows-edition-and-licensing-requirements)
+
+The read-only observer now has an installed-launch mode requiring the exact installed image, package family and matching AppContainer SID on the live process. It waits for exit on the same query and synchronization handle. Review moved per-user installation into the browser account and tightened the runbook's check for premature exit. [Signed probe runbook](WINDOWS_DEV.md#verify-the-signed-probe-in-disposable-windows)
+
+| Check | Observed result |
+| --- | --- |
+| `cargo test -p native-messaging-probe --offline --locked --test installed_observation` before the observer change | Exit 101. The loose image was accepted because the diagnostic mode was missing. |
+| `cargo test -p native-messaging-probe --offline --locked` after the change | Exit 0. Two protocol tests and one live process test passed. The new test rejects the loose executable even with the expected image path. |
+| `cargo build -p native-messaging-probe --offline --locked` and the MakeAppx build | Exit 0. SDK tool 10.0.26100.9457 created the unsigned package. Inspection confirmed the expected AppContainer alias, no capabilities, no signature entry, and an executable matching the loose build by SHA-256. |
+| `cargo fmt -p native-messaging-probe -- --check`, `pnpm lint`, `git diff --check`, and runbook PowerShell parsing | Exit 0. Biome checked 61 files. The parser accepted all three PowerShell blocks without executing the guest operations. |
+
+**Next gate** — Use a disposable guest with installed Chrome Stable and Edge. Verify the signed alias launches the probe in both browsers, receives `pong`, presents the expected Windows identity, and exits on disconnect. The positive identity path remains unverified. Vault IPC design follows the signed browser evidence and requires its own review.

@@ -34,16 +34,53 @@ fn main() -> io::Result<()> {
     #[cfg(windows)]
     {
         let mut args = std::env::args_os().skip(1);
-        if args.next().is_some_and(|arg| arg == "--observe-launch") {
+        let mode = args.next();
+        if let Some(mode) = mode
+            && (mode == "--observe-launch" || mode == "--observe-installed-launch")
+        {
+            let invalid_arguments = || {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid probe observation arguments",
+                )
+            };
             let pid = args
                 .next()
                 .and_then(|arg| arg.to_str()?.parse::<u32>().ok())
-                .filter(|pid| *pid != 0 && args.next().is_none())
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "expected one probe PID")
-                })?;
-            let evidence = launch_observation::observe(pid)?;
-            serde_json::to_writer(io::stdout().lock(), &evidence)?;
+                .filter(|pid| *pid != 0)
+                .ok_or_else(invalid_arguments)?;
+            let (image, family) = if mode == "--observe-installed-launch" {
+                let image = args
+                    .next()
+                    .map(std::path::PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .ok_or_else(invalid_arguments)?;
+                let family = args
+                    .next()
+                    .and_then(|arg| arg.into_string().ok())
+                    .filter(|family| {
+                        family.starts_with("LocalFirst.PasswordManager.NativeProbe_")
+                            && family.len() == "LocalFirst.PasswordManager.NativeProbe_".len() + 13
+                            && family
+                                .bytes()
+                                .all(|byte| byte.is_ascii_alphanumeric() || b"._".contains(&byte))
+                    })
+                    .ok_or_else(invalid_arguments)?;
+                (image, Some(family))
+            } else {
+                (std::env::current_exe()?, None)
+            };
+            if args.next().is_some() {
+                return Err(invalid_arguments());
+            }
+            let (evidence, process) = launch_observation::observe(pid, &image, family.as_deref())?;
+            let mut output = io::stdout().lock();
+            serde_json::to_writer(&mut output, &evidence)?;
+            if family.is_some() {
+                writeln!(output)?;
+                output.flush()?;
+                launch_observation::wait_for_exit(&process)?;
+            }
             return Ok(());
         }
     }
