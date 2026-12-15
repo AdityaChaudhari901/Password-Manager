@@ -134,6 +134,10 @@ Use that same disposable browser runner for an interactive developer demo. It ac
 
 The owner approved a launcher on the exact disposable identifier route. Use the existing loopback grant and launcher surface. Require one visible editable identifier field and verify that its top-level document is still active before opening the popup. The popup offers guidance for continuing to the existing login page. The link carries no field values. [Approved launcher slice](NATIVE_IPC.md#approved-identifier-first-launcher-slice)
 
+## M3.5 — Installed host identity baseline
+
+The owner approved the first isolated launch measurement. Reuse the existing fixed-response probe and disposable browser registration. Hold the probe connection open while a separate process queries the matching executable's live Windows process handle. Record presence of package identity and AppContainer status as Boolean values. Treat the result as launch evidence only. The vault remains outside the experiment. [Installed vault connection gate](NATIVE_IPC.md#installed-vault-connection-decision-gate)
+
 ## Dependency and license policy
 
 - For each new or upgraded dependency, record its purpose, upstream source, pinned version and license in the change review. Inspect transitive additions, enabled features, install/build scripts, native binaries and network behavior. Prefer an existing dependency or platform API when it meets the same requirements.

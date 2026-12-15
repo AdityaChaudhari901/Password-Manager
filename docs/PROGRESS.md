@@ -823,3 +823,15 @@ The review now has two specific decision points. An identifier-only synthetic pa
 | `powershell -NoProfile -File scripts/build-windows-fixture.ps1` | Exit 0. The native fixture package built and passed its manifest and generated host checks. |
 
 Browser interaction, keyboard checks and the ambiguous-field and navigation cases remain queued for the combined verification pass. Installed host identity evidence and real-site permission review remain separate gates. [Development instructions](WINDOWS_DEV.md#interactive-browser-demo) · [Installed vault connection gate](NATIVE_IPC.md#installed-vault-connection-decision-gate)
+
+## M3.5 — Unpackaged native host identity baseline
+
+**Status** — The owner approved the launch observation. The existing development launch produced a live harmless probe in both disposable browsers. Neither process carried package identity or an AppContainer token. This is launch evidence for the unpackaged build. Installed adapter authentication and the vault connection remain gated. [Baseline scope](NATIVE_IPC.md#unpackaged-native-launch-baseline)
+
+| Check | Observed result |
+| --- | --- |
+| `cargo build -p native-messaging-probe --offline --locked` | Exit 0 using the existing MSVC and Cargo cache. The observation lives in the development probe. |
+| `node tests/native-messaging/observe-launch.mjs` | Exit 0. Edge 159.0.4402.55 and Chrome for Testing 159.0.8154.59 each returned a fixed ping while a second process confirmed the expected live executable. Both reported `{"package_identity":false,"app_container":false}`. Each run used a disposable profile and temporary host registration. |
+| `cargo fmt -p native-messaging-probe -- --check`, `pnpm lint` and `git diff --check` | Exit 0. Biome checked 60 files. |
+
+**Next gate** — Select and review a packaged or isolated Windows launch candidate. Prove its application-specific principal and live-channel binding in the intended installed Chrome and Edge configuration before allowing access to the vault. Broad browser regression remains deferred.

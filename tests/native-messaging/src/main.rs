@@ -4,6 +4,9 @@ use password_manager_protocol::{MAX_MESSAGE_BYTES, native_frame};
 use serde::Deserialize;
 use serde_json::json;
 
+#[cfg(windows)]
+mod launch_observation;
+
 const VERSION: u32 = 1;
 
 #[derive(Deserialize)]
@@ -28,6 +31,22 @@ enum Operation {
 struct EmptyPayload {}
 
 fn main() -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args.next().is_some_and(|arg| arg == "--observe-launch") {
+            let pid = args
+                .next()
+                .and_then(|arg| arg.to_str()?.parse::<u32>().ok())
+                .filter(|pid| *pid != 0 && args.next().is_none())
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "expected one probe PID")
+                })?;
+            let evidence = launch_observation::observe(pid)?;
+            serde_json::to_writer(io::stdout().lock(), &evidence)?;
+            return Ok(());
+        }
+    }
     run(io::stdin().lock(), io::stdout().lock())
 }
 

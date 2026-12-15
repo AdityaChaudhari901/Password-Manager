@@ -50,3 +50,14 @@ node tests/native-ipc/browser/native-offer.mjs (Join-Path $package $fixture.tran
 ```
 
 Set `$package` to the absolute staging directory printed by the build. For the two-browser path, set `PASSWORD_MANAGER_CHROME_FOR_TESTING` to the absolute path of Chrome for Testing and omit `--edge-only`. The harness creates its own profiles, registers the generated name for those extension origins, and removes its registrations when it exits. Registration uses the browser's native messaging allowlist. [Disposable host contract](NATIVE_IPC.md#approved-two-browser-synthetic-owner-fixture) · [Chrome host manifest](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging#native_messaging_host) · [Edge host registration](https://learn.microsoft.com/en-us/microsoft-edge/extensions/developer-guide/native-messaging#native-messaging-host-location)
+
+## Native host identity baseline
+
+Use the development probe to measure the unpackaged browser launch separately from the vault fixture. Configure Chrome for Testing as above for both browsers, or append `--edge-only` to measure Edge.
+
+```powershell
+cargo build -p native-messaging-probe --offline --locked
+node tests/native-messaging/observe-launch.mjs
+```
+
+The runner emits only package identity and AppContainer presence for the expected live probe executable. Results describe the measured launch and do not authorize any vault operations. [Measured baseline](NATIVE_IPC.md#unpackaged-native-launch-baseline)
