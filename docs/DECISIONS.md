@@ -138,6 +138,10 @@ The owner approved a launcher on the exact disposable identifier route. Use the 
 
 The owner approved the first isolated launch measurement. Reuse the existing fixed-response probe and disposable browser registration. Hold the probe connection open while a separate process queries the matching executable's live Windows process handle. Record presence of package identity and AppContainer status as Boolean values. Treat the result as launch evidence only. The vault remains outside the experiment. [Installed vault connection gate](NATIVE_IPC.md#installed-vault-connection-decision-gate)
 
+## M3.5 — AppContainer package candidate
+
+Select a capability-free MSIX AppContainer for the next synthetic identity experiment. The package declares one console execution alias for the existing fixed-response probe. Start with a build-only artifact that uses a separate development package identity. The alias's behavior under native messaging, the exact Windows principal, and its binding to the live channel require evidence after a review of the installation plan. [Candidate review](NATIVE_IPC.md#appcontainer-package-candidate)
+
 ## Dependency and license policy
 
 - For each new or upgraded dependency, record its purpose, upstream source, pinned version and license in the change review. Inspect transitive additions, enabled features, install/build scripts, native binaries and network behavior. Prefer an existing dependency or platform API when it meets the same requirements.

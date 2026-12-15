@@ -835,3 +835,16 @@ Browser interaction, keyboard checks and the ambiguous-field and navigation case
 | `cargo fmt -p native-messaging-probe -- --check`, `pnpm lint` and `git diff --check` | Exit 0. Biome checked 60 files. |
 
 **Next gate** — Select and review a packaged or isolated Windows launch candidate. Prove its application-specific principal and live-channel binding in the intended installed Chrome and Edge configuration before allowing access to the vault. Broad browser regression remains deferred.
+
+## M3.5 — AppContainer package candidate
+
+**Status** — Selected a separate MSIX AppContainer package with one console execution alias for the existing synthetic probe. The unsigned package built and passed inspection. Signing, installation and browser activation remain pending. [Candidate and runtime evidence requirements](NATIVE_IPC.md#appcontainer-package-candidate)
+
+| Check | Observed result |
+| --- | --- |
+| Initial MakeAppx package attempt | Exit 1. The manifest validator required the console alias application to declare multiple-instance support. Added the manifest flag and kept semantic validation enabled. |
+| `node scripts/build-native-probe-msix.mjs <MakeAppx.exe>` with SDK tool 10.0.26100.9457 | Exit 0. Produced `PasswordManager.NativeProbe.msix` in a new local output directory. Node runs the packaging entry point under the workstation's existing PowerShell policy. |
+| Archive inspection | Exit 0. Confirmed the AppContainer declaration, exact console alias, empty capability set, unsigned state and packaged executable SHA-256 equality with the local probe. |
+| `pnpm lint`, Node syntax and `git diff --check` | Exit 0. Biome checked 61 files. |
+
+The next approval covers signing and installing only the synthetic probe inside a disposable Windows environment. The next evidence is an actual alias launch with a fixed native messaging reply and the expected live package principal in both installed browsers. The desktop vault stays outside this proof.

@@ -61,3 +61,14 @@ node tests/native-messaging/observe-launch.mjs
 ```
 
 The runner emits only package identity and AppContainer presence for the expected live probe executable. Results describe the measured launch and do not authorize any vault operations. [Measured baseline](NATIVE_IPC.md#unpackaged-native-launch-baseline)
+
+## Build the unsigned AppContainer probe
+
+Use an x64 Visual Studio developer shell with the Windows SDK's `MakeAppx.exe`. Build the probe in the repository's default Cargo target directory, then package it:
+
+```powershell
+cargo build -p native-messaging-probe --offline --locked
+node scripts/build-native-probe-msix.mjs
+```
+
+The script also accepts the absolute path to an installed `MakeAppx.exe`. It prints the path of the unsigned `PasswordManager.NativeProbe.msix` in an isolated `.output/native-probe-msix-*` directory. The archive contains the fixed-response probe, manifest, and logo renditions from the existing desktop icon. A signed installation and actual browser launch are separate from this build. [AppContainer candidate](NATIVE_IPC.md#appcontainer-package-candidate) · [MakeAppx](https://learn.microsoft.com/en-us/windows/msix/package/create-app-package-with-makeappx-tool)
