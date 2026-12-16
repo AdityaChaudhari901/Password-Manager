@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Synthetic installed status",
+  "version": "1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuskQyb0wcZiXnb1OUCletefS4xzRYFlL+czgnm4C2HbO0Ni/scVIgE89otxyps6F+JhSdyyhcMeInkbz82GNzbXDBZbwBCgltQb+8/0I4R9polTBb6hBRjlAE4PcIc9PkhxBthR6ZOA6jmSzEEoxRaJZkBnCFqLUeI89ycJWJVvw2j5A6MVyLMv/9jSZOBNLqaBcAJSYLftN5e2bhMcLLI3vF6HKI6PMDpoS+SUxiZsp3mmakvCok+50pn7lTgp5iAExkhpX1uh8LQdE/ra9zMoEzNQmL6EI6gi2BfkqvabV578uhOz5JaWZckwslahaz+sud9+S5O0wbxSzKZDxFwIDAQAB",
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "action": {
+    "default_popup": "enrollment.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; object-src 'none'"
+  }
+}

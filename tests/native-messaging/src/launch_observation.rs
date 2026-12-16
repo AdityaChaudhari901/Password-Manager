@@ -28,9 +28,39 @@ pub(super) struct LaunchObservation {
     app_container: bool,
 }
 
+pub(super) enum ExpectedImage<'a> {
+    ObserverPath(&'a Path),
+    InstalledProbe,
+}
+
+fn matches_image(image: OsString, expected: ExpectedImage<'_>) -> io::Result<bool> {
+    match expected {
+        ExpectedImage::ObserverPath(path) => {
+            Ok(fs::canonicalize(image)? == fs::canonicalize(path)?)
+        }
+        ExpectedImage::InstalledProbe => {
+            let mut path = vec![0u16; 32768];
+            let mut len = path.len() as u32;
+            // SAFETY: path has len writable UTF-16 units. The returned count includes the NUL.
+            let result = unsafe {
+                windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackagePath(
+                    &mut len,
+                    path.as_mut_ptr(),
+                )
+            };
+            if result != ERROR_SUCCESS || len < 2 || path.get(len as usize - 1) != Some(&0) {
+                return Err(io::Error::other("package directory unavailable"));
+            }
+            let directory = OsString::from_wide(&path[..len as usize - 1]);
+            let expected = Path::new(&directory).join("native-messaging-probe.exe");
+            Ok(image == expected.as_os_str())
+        }
+    }
+}
+
 pub(super) fn observe(
     pid: u32,
-    expected_image: &Path,
+    expected_image: ExpectedImage<'_>,
     expected_family: Option<&str>,
 ) -> io::Result<(LaunchObservation, OwnedHandle)> {
     let mut access = PROCESS_QUERY_LIMITED_INFORMATION;
@@ -40,7 +70,7 @@ pub(super) fn observe(
     // SAFETY: OpenProcess accepts a numeric PID and returns an owned handle on success.
     let raw_process = unsafe { OpenProcess(access, 0, pid) };
     if raw_process.is_null() {
-        return Err(io::Error::last_os_error());
+        return Err(system_error("OpenProcess"));
     }
     // SAFETY: ownership of the non-null process handle transfers to the guard.
     let process = unsafe { OwnedHandle::from_raw_handle(raw_process) };
@@ -49,10 +79,10 @@ pub(super) fn observe(
     let mut image_len = image.len() as u32;
     // SAFETY: handle stays open and image has room for the supplied number of UTF-16 units.
     if unsafe { QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut image_len) } == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(system_error("QueryFullProcessImageNameW"));
     }
     let image = OsString::from_wide(&image[..image_len as usize]);
-    if fs::canonicalize(image)? != fs::canonicalize(expected_image)? {
+    if !matches_image(image, expected_image)? {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "PID is not the expected probe",
@@ -91,7 +121,7 @@ pub(super) fn observe(
     let mut raw_token = null_mut();
     // SAFETY: handle is the observed process; Windows writes a new handle on success.
     if unsafe { OpenProcessToken(handle, TOKEN_QUERY, &mut raw_token) } == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(system_error("OpenProcessToken"));
     }
     // SAFETY: ownership of the returned token handle transfers to the guard.
     let token = unsafe { OwnedHandle::from_raw_handle(raw_token) };
@@ -109,7 +139,7 @@ pub(super) fn observe(
         )
     } == 0
     {
-        return Err(io::Error::last_os_error());
+        return Err(system_error("TokenIsAppContainer"));
     }
     if returned != size || app_container > 1 {
         return Err(io::Error::new(
@@ -128,7 +158,7 @@ pub(super) fn observe(
     let mut exit = 0;
     // SAFETY: the same observed process handle stays open during the final liveness query.
     if unsafe { GetExitCodeProcess(handle, &mut exit) } == 0 {
-        return Err(io::Error::last_os_error());
+        return Err(system_error("GetExitCodeProcess"));
     }
     if exit != STILL_ACTIVE as u32 {
         return Err(io::Error::new(
@@ -172,7 +202,7 @@ fn matches_app_container_sid(token: HANDLE, expected_family: &[u16]) -> io::Resu
         )
     } == 0
     {
-        return Err(io::Error::last_os_error());
+        return Err(system_error("TokenAppContainerSid"));
     }
     if (returned as usize) < size_of::<TOKEN_APPCONTAINER_INFORMATION>() {
         return Err(io::Error::new(
@@ -204,4 +234,10 @@ fn matches_app_container_sid(token: HANDLE, expected_family: &[u16]) -> io::Resu
         matches
     };
     Ok(matches)
+}
+
+fn system_error(operation: &str) -> io::Error {
+    let error = io::Error::last_os_error();
+    eprintln!("{operation} failed");
+    error
 }

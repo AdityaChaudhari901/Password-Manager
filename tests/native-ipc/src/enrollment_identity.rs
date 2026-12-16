@@ -11,7 +11,7 @@ use time::{Duration, OffsetDateTime};
 use webpki::{EndEntityCert, ExtendedKeyUsageValidator, KeyPurposeIdIter, KeyUsage};
 use zeroize::Zeroizing;
 
-use crate::endpoint::{Identity, SERVER_NAME, fixture_provider};
+use crate::fixture_tls::{Identity, SERVER_NAME, fixture_provider};
 
 const MAX_PEM_BYTES: usize = 4096;
 const PEM_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
@@ -178,6 +178,7 @@ fn invalid(_: impl Sized) -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
 
+#[cfg(test)]
 pub(super) fn checks() -> io::Result<()> {
     let (_, adapter) = generate(Role::Adapter)?;
     let (_, service) = generate(Role::Service)?;

@@ -2174,10 +2174,20 @@ dependencies = [
 name = "native-messaging-probe"
 version = "0.0.1"
 dependencies = [
+ "base64 0.23.1",
+ "futures-util",
  "password-manager-protocol",
+ "rcgen",
+ "rustls",
+ "rustls-webpki",
  "serde",
  "serde_json",
+ "sha2",
+ "time",
+ "tokio",
+ "tokio-rustls",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

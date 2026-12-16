@@ -1,8 +1,13 @@
+#[cfg(test)]
 use std::{
     io,
-    sync::{Barrier, Mutex, MutexGuard, mpsc},
+    sync::{Barrier, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
+};
+use std::{
+    sync::{Mutex, MutexGuard},
+    time::Instant,
 };
 
 pub(super) struct Approval {
@@ -109,6 +114,7 @@ impl Approval {
     }
 }
 
+#[cfg(test)]
 pub(super) fn checks() -> io::Result<()> {
     let start = Instant::now();
     let expires = start + Duration::from_secs(1);

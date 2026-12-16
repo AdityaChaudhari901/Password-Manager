@@ -1,9 +1,9 @@
 use std::{
     env,
-    io::{self, BufRead, Read, Write},
+    io::{self, BufRead, Read},
     sync::Arc,
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use futures_util::future::{Either, select};
@@ -11,8 +11,6 @@ use password_manager_protocol::{
     EmptyPayload, ErrorCode, Operation, Request, Response, Success, SyntheticResult, VERSION,
     parse_request, parse_response,
 };
-use rustls::{RootCertStore, pki_types::CertificateDer};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use tokio::{
     io::AsyncReadExt,
@@ -31,119 +29,7 @@ use crate::{
     pipe,
 };
 
-const MAX_CONTROL_BYTES: usize = 6144;
-pub(super) const LIFETIME: Duration = Duration::from_secs(120);
-
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum Control {
-    Offer {},
-    Import { pem: String },
-    Approve { leaf: String, issuer: String },
-    Ping {},
-    Status {},
-    Cancel {},
-}
-
-#[derive(Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum Reply<'a> {
-    Offer {
-        role: Role,
-        pem: String,
-        leaf: &'a str,
-        issuer: &'a str,
-    },
-    Review {
-        role: Role,
-        leaf: &'a str,
-        issuer: &'a str,
-    },
-    Approved,
-    Admitted,
-    Result {
-        result: SyntheticResult,
-    },
-    Response {
-        response: &'a RawValue,
-    },
-    Locked,
-    Denied,
-    Cancelled,
-    Closed,
-}
-
-pub(super) struct Review {
-    role: Role,
-    local: Peer,
-    peer: Option<Peer>,
-    gate: Arc<Approval>,
-    approved: bool,
-}
-
-impl Review {
-    pub(super) fn new(role: Role, local: Peer, gate: Arc<Approval>) -> Self {
-        Self {
-            role,
-            local,
-            gate,
-            peer: None,
-            approved: false,
-        }
-    }
-
-    fn peer_role(&self) -> Role {
-        match self.role {
-            Role::Adapter => Role::Service,
-            Role::Service => Role::Adapter,
-        }
-    }
-
-    pub(super) fn offer(&self) -> Reply<'_> {
-        Reply::Offer {
-            role: self.role,
-            pem: self.local.pem(),
-            leaf: &self.local.leaf_fingerprint,
-            issuer: &self.local.issuer_fingerprint,
-        }
-    }
-
-    pub(super) fn import(&mut self, pem: &str) -> Reply<'_> {
-        if self.approved {
-            return Reply::Denied;
-        }
-        let role = self.peer_role();
-        self.peer = None;
-        let Ok(peer) = enrollment_identity::import(pem, role) else {
-            return Reply::Denied;
-        };
-        if !self.gate.review(
-            &peer.leaf_fingerprint,
-            &peer.issuer_fingerprint,
-            Instant::now,
-        ) {
-            return Reply::Denied;
-        }
-        let peer = self.peer.insert(peer);
-        Reply::Review {
-            role,
-            leaf: &peer.leaf_fingerprint,
-            issuer: &peer.issuer_fingerprint,
-        }
-    }
-
-    pub(super) fn approve(&mut self, leaf: &str, issuer: &str) -> bool {
-        if self.approved || self.peer.is_none() || !self.gate.approve(leaf, issuer, Instant::now) {
-            return false;
-        }
-        self.approved = true;
-        true
-    }
-
-    pub(super) fn take_approved_peer(&mut self) -> Option<Peer> {
-        self.approved.then(|| self.peer.take()).flatten()
-    }
-}
+pub(super) use crate::fixture_review::*;
 
 pub(super) fn desktop(name: &str) -> io::Result<()> {
     let deadline = Instant::now() + LIFETIME;
@@ -494,31 +380,6 @@ async fn exchange_frame(
     Ok(response)
 }
 
-fn roots(peer: &Peer) -> io::Result<RootCertStore> {
-    let mut roots = RootCertStore::empty();
-    roots
-        .add(CertificateDer::from(peer.issuer.clone()))
-        .map_err(invalid)?;
-    Ok(roots)
-}
-
-fn require_peer(
-    presented: Option<&[CertificateDer<'_>]>,
-    peer: &Peer,
-    gate: &Approval,
-) -> io::Result<()> {
-    if !endpoint::matches_peer(presented, &peer.leaf)
-        || !gate.consume(
-            &peer.leaf_fingerprint,
-            &peer.issuer_fingerprint,
-            Instant::now,
-        )
-    {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(())
-}
-
 pub(super) fn runtime() -> io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -538,18 +399,9 @@ enum NativeControl {
 }
 
 fn read_native(input: &mut impl Read) -> io::Result<Option<NativeControl>> {
-    let mut prefix = [0; 4];
-    match input.read_exact(&mut prefix[..1]) {
-        Ok(()) => input.read_exact(&mut prefix[1..])?,
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(error) => return Err(error),
-    }
-    let length = u32::from_ne_bytes(prefix) as usize;
-    if !(1..=MAX_CONTROL_BYTES).contains(&length) {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut body = Zeroizing::new(vec![0; length]);
-    input.read_exact(&mut body)?;
+    let Some(body) = read_native_body(input)? else {
+        return Ok(None);
+    };
     if let Ok(request) = BrowserRequest::parse(&body) {
         return Ok(Some(NativeControl::Application(request)));
     }
@@ -558,43 +410,12 @@ fn read_native(input: &mut impl Read) -> io::Result<Option<NativeControl>> {
         .map_err(invalid)
 }
 
-fn write_native(output: &mut impl Write, reply: Reply<'_>) -> io::Result<()> {
-    let body = Zeroizing::new(serde_json::to_vec(&reply).map_err(invalid)?);
-    if body.len() > MAX_CONTROL_BYTES {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    output.write_all(&(body.len() as u32).to_ne_bytes())?;
-    output.write_all(&body)?;
-    output.flush()
-}
-
 fn read_desktop(input: &mut impl BufRead) -> io::Result<Option<Control>> {
     read_console(input)
 }
 
-pub(super) fn read_console<T: DeserializeOwned>(input: &mut impl BufRead) -> io::Result<Option<T>> {
-    let mut body = Vec::new();
-    input
-        .take((MAX_CONTROL_BYTES + 1) as u64)
-        .read_until(b'\n', &mut body)?;
-    if body.is_empty() {
-        return Ok(None);
-    }
-    if body.len() > MAX_CONTROL_BYTES || body.last() != Some(&b'\n') {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    serde_json::from_slice(&body).map(Some).map_err(invalid)
-}
-
 fn write_desktop(reply: Reply<'_>) -> io::Result<()> {
     write_console(&reply)
-}
-
-pub(super) fn write_console(reply: &impl Serialize) -> io::Result<()> {
-    let mut output = io::stdout().lock();
-    serde_json::to_writer(&mut output, reply).map_err(invalid)?;
-    output.write_all(b"\n")?;
-    output.flush()
 }
 
 fn invalid(_: impl Sized) -> io::Error {

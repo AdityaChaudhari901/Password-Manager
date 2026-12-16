@@ -1,3 +1,17 @@
+#[cfg(windows)]
+#[path = "../../native-ipc/src/enrollment_gate.rs"]
+mod enrollment_gate;
+#[cfg(windows)]
+#[path = "../../native-ipc/src/enrollment_identity.rs"]
+mod enrollment_identity;
+#[cfg(windows)]
+#[path = "../../fixture_review.rs"]
+mod fixture_review;
+#[cfg(windows)]
+#[path = "../../fixture_tls.rs"]
+mod fixture_tls;
+#[cfg(windows)]
+mod installed_status;
 use std::io::{self, Read, Write};
 
 use password_manager_protocol::{MAX_MESSAGE_BYTES, native_frame};
@@ -5,7 +19,12 @@ use serde::Deserialize;
 use serde_json::json;
 
 #[cfg(windows)]
+mod installed_pipe;
+#[cfg(windows)]
 mod launch_observation;
+#[cfg(windows)]
+#[path = "../../windows_pipe.rs"]
+mod windows_pipe;
 
 const VERSION: u32 = 1;
 
@@ -35,6 +54,28 @@ fn main() -> io::Result<()> {
     {
         let mut args = std::env::args_os().skip(1);
         let mode = args.next();
+        if cfg!(feature = "installed-status")
+            && mode.as_deref() == Some(std::ffi::OsStr::new("--status-owner"))
+            && args.next().is_none()
+        {
+            return installed_status::run(true);
+        }
+        if cfg!(feature = "installed-status")
+            && mode.as_deref()
+                == Some(std::ffi::OsStr::new(
+                    "chrome-extension://ogkanpdkejoiioahbmlmekkojngacbfk/",
+                ))
+        {
+            return installed_status::run(false);
+        }
+        if let Some(role) = mode.as_ref()
+            && (role == "--check-owner" || role == "--check-adapter")
+        {
+            if args.next().is_some() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            return installed_pipe::check(role == "--check-owner");
+        }
         if let Some(mode) = mode
             && (mode == "--observe-launch" || mode == "--observe-installed-launch")
         {
@@ -73,7 +114,11 @@ fn main() -> io::Result<()> {
             if args.next().is_some() {
                 return Err(invalid_arguments());
             }
-            let (evidence, process) = launch_observation::observe(pid, &image, family.as_deref())?;
+            let (evidence, process) = launch_observation::observe(
+                pid,
+                launch_observation::ExpectedImage::ObserverPath(&image),
+                family.as_deref(),
+            )?;
             let mut output = io::stdout().lock();
             serde_json::to_writer(&mut output, &evidence)?;
             if family.is_some() {
@@ -82,6 +127,9 @@ fn main() -> io::Result<()> {
                 launch_observation::wait_for_exit(&process)?;
             }
             return Ok(());
+        }
+        if cfg!(feature = "installed-status") && installed_pipe::packaged()? {
+            return Err(io::ErrorKind::PermissionDenied.into());
         }
     }
     run(io::stdin().lock(), io::stdout().lock())

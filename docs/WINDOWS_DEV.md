@@ -165,3 +165,47 @@ if ($LASTEXITCODE -ne 0) { throw 'Installed process identity or timely exit coul
 Require `{"package_identity":true,"app_container":true}`. The observer compares the installed image and guest-reported package family, then checks the process token's AppContainer SID against the SID Windows derives from that family. The exact identity check applies only to this diagnostic invocation. [Package-family SID derivation](https://learn.microsoft.com/en-us/windows/apps/develop/communication/sharing-named-objects)
 
 While the observer is still waiting, require the DevTools console to be free of the unexpected disconnect message. Enter `port.disconnect()` in DevTools and require the observer to return exit 0 promptly afterward. Treat any exit before that action as a failed run. Remove the generated registry key with `reg.exe delete $registryKey /f` and remove that manifest with `Remove-Item -LiteralPath $manifestPath`. Unload the fixture extension and repeat with the other installed browser. Record the browser builds, fixed reply, identity result, and exit result. If either browser fails, preserve its diagnostic and leave the gate open. Discard the guest or revert its snapshot to remove the test trust and private key.
+
+## Verify the installed status experiment
+
+Use only the disconnected disposable Windows guest and a fresh snapshot as above. This experiment uses the public test extension ID `ogkanpdkejoiioahbmlmekkojngacbfk` from [the synthetic manifest](../tests/native-messaging/status-manifest.json). The manifest key is public extension metadata. No private signing material is needed for the unpacked extension.
+
+1. From the workspace run `cargo build --locked --offline -p native-messaging-probe --features installed-status`, then immediately package that binary using the MakeAppx command above. Run `node scripts/build-status-extension.mjs`. Transfer only the unsigned package, generated extension folder and required guest tools via read-only media. The default build without this feature remains the separate launch-only protocol.
+2. Sign and verify in the guest as above. Use the registration snippet for each browser with the test ID above and the fixed host name `dev.localfirst.passwordmanager.status_probe` in place of the random name. Refuse existing registry entries. Load the generated folder in the guest only. Open `chrome-extension://ogkanpdkejoiioahbmlmekkojngacbfk/enrollment.html` in a tab.
+3. In the guest's ordinary PowerShell console run the following operator helper. It uses the **guest-only clipboard** for public certificate chains. Disable clipboard sharing, history and sync. Do not use personal profiles, personal clipboard contents, transcript recording or real vaults. The helper starts one fresh owner and prompts before approval. The time limit is two minutes.
+
+```powershell
+$ErrorActionPreference='Stop'
+$p=New-Object Diagnostics.Process
+$p.StartInfo.FileName=Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\password-manager-native-probe-fixture.exe'
+$p.StartInfo.Arguments='--status-owner'
+$p.StartInfo.UseShellExecute=$false
+$p.StartInfo.RedirectStandardInput=$true
+$p.StartInfo.RedirectStandardOutput=$true
+[void]$p.Start()
+function Exchange($body) { $p.StandardInput.WriteLine(($body | ConvertTo-Json -Compress)); $r=$p.StandardOutput.ReadLine() | ConvertFrom-Json; if (!$r) {throw 'Owner disconnected'}; return $r }
+try {
+$offer=Exchange @{op='offer'}
+if ($offer.kind -ne 'offer') {throw 'Missing local identity'}
+Set-Clipboard -Value $offer.pem
+'Paste the owner chain in the extension, import, copy adapter chain and press Enter'
+[void](Read-Host)
+$peer=Exchange @{op='import';pem=(Get-Clipboard -Raw)}
+Set-Clipboard -Value ' '
+if ($peer.kind -ne 'review') {throw 'Chain denied'}
+'Adapter leaf and issuer'
+$peer.leaf
+$peer.issuer
+'Owner leaf and issuer'
+$offer.leaf
+$offer.issuer
+if ((Read-Host 'Compare all four fingerprints and type YES to approve') -cne 'YES') {throw 'Cancelled'}
+(Exchange @{op='approve';leaf=$peer.leaf;issuer=$peer.issuer}).kind
+$p.StandardOutput.ReadLine()
+[void](Read-Host 'Press Enter to revoke')
+(Exchange @{op='cancel'}).kind
+} finally { $p.StandardInput.Close(); $p.Dispose() }
+```
+
+4. Open the connection, paste the owner's public chain in the desktop field, click Review, then copy the adapter chain into the guest clipboard. Check that requesting status before approval yields denial. Return to the console and press Enter. Verify both leaf and issuer fingerprints on both displays. If any differ, cancel. Otherwise approve in the console, then on the extension page. Request status. Expect only the fixed locked reply. Press Enter at the console to revoke and verify that the extension clears the connection. Open a fresh connection and check that status is denied. Repeat for the other browser.
+5. For a negative update check, package an isolated copy with manifest version 0.0.2.0 and the unchanged binary pinned to 0.0.1.0. Sign and update only in the disposable guest. Both roles should reject the new version. Restore the clean snapshot after testing.

@@ -9,7 +9,13 @@ mod enrollment_identity;
 #[cfg(windows)]
 mod fill;
 #[cfg(windows)]
+#[path = "../../fixture_review.rs"]
+mod fixture_review;
+#[cfg(windows)]
 mod fixture_save;
+#[cfg(windows)]
+#[path = "../../fixture_tls.rs"]
+mod fixture_tls;
 #[cfg(windows)]
 mod pipe;
 #[cfg(windows)]

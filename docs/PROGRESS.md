@@ -913,3 +913,24 @@ The synthetic extension worker rechecks the current connection, approval and lif
 | `pnpm.cmd --filter browser-extension build` and Node WXT `build({mode:'development', browser, manifestVersion:3, outDir})` with a fresh fixture host | Default Chrome build and isolated Chrome and Edge development builds exited 0. No browser or VM run in this slice. |
 
 **Next** — Human review of the [installed status experiment](NATIVE_IPC.md#proposed-m35-installed-status-experiment). Installed authentication and live desktop vault status remain open. No trust, permission or registration changes.
+
+## M3.5 — Installed synthetic status over an authenticated pipe
+
+**Verified in the disposable guest only.** The owner approved the [isolated status experiment](NATIVE_IPC.md#proposed-m35-installed-status-experiment). Two instances of the capability-free signed development package checked each other's process and token over the same local pipe used for mutual TLS. The owner always reports locked. There is no vault dependency, credential operation or durable enrollment. [Reproduction steps](WINDOWS_DEV.md#verify-the-installed-status-experiment)
+
+| Check | Observed result |
+| --- | --- |
+| Unpackaged role regression | Before dispatch was added, the targeted `installed_pipe_roles` test exited 101 on the unknown owner role. After implementation, both diagnostic roles and both status roles refused unpackaged launch without stdout in the opt-in build. |
+| `cargo test --locked --offline -p native-messaging-probe --features installed-status` | Exit 0, 5 unit and 2 process tests passed. Includes rejection of malformed requests, certificate and approval checks and interrupted pending writes. |
+| `cargo test -p native-messaging-probe --offline --locked` | Exit 0, 5 unit and 2 process tests passed in the default build. |
+| `cargo test --offline --locked -p native-ipc-fixture --test transport` | An intermediate compile failed with E0599 after extraction. Restored the async write trait import. Final exit 0 with the existing missing OpenSSL debug-symbol warning. Pipe collision, EOF, synthetic traffic, bad peers, timeout, revocation and restart scenarios passed. |
+| `cargo build -p native-messaging-probe --features installed-status --offline --locked` and `node scripts/build-native-probe-msix.mjs` with SDK 10.0.26100.0 MakeAppx | Exit 0. Guest-only signing and verification succeeded. The first live probe failed with access denied at image canonicalization. The package-directory comparison passed independently on both ends. |
+| `node scripts/build-status-extension.mjs` | Exit 0. The generated ID matched the test manifest. All four generated files matched the manually assembled guest fixture after JSON parsing or whitespace and line-ending normalization. |
+| Windows 11 26H2 build 26300.9457, Chrome 159.0.8154.59 and Edge 159.0.4402.55 | Both denied status before approval. After comparing all four public fingerprints and approving both displays, each reported fixed locked status. Edge also returned pong. Owner cancellation closed each port and cleared its controls. A new port in each browser denied status and closed on expiry. |
+| Signed package update | With the same binary and manifest version changed from 0.0.1.0 to 0.0.2.0, both roles reported PermissionDenied for unexpected package identity or version. Chrome and Edge both reported the host unavailable and returned no status. |
+| Guest cleanup | Guest shutdown and VirtualBox snapshot restore exited 0. Saved at Clean offline Windows guest with network, shared clipboard and drag-and-drop disabled. |
+| `pnpm.cmd test`, `pnpm.cmd lint`, targeted `rustfmt --check --edition 2024` and `git diff --check` | 27 tests passed with no failures or skips. Biome checked 63 files. Formatting and whitespace checks passed. |
+
+Review found that requests could queue during approval and that revocation could race a pending write. Admission is checked at input and each write poll is serialized with revocation. The default diagnostic retains its original launch protocol. Interrupted publication was tested deterministically in Rust. The wrong-certificate tests used the transport harness. Neither race injection nor a substituted TLS endpoint was exercised inside the installed browsers.
+
+**Next M3.5 gate** — Review the single Rust vault owner, trusted approval experience and Windows lock lifecycle before using live synthetic vault state. Require separate decisions about browser provenance, durable revocation, update and rollback. The broader M3.4 regression, P0 coverage, independent security review and human release authorization remain open.
