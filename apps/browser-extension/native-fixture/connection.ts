@@ -13,7 +13,7 @@ import {
   parseNativeResponse,
   type Review,
   readEnrollmentReply,
-} from './protocol';
+} from './protocol.ts';
 
 type Port = ReturnType<typeof browser.runtime.connect>;
 const exchangeTimeout = 8_000;
@@ -27,10 +27,12 @@ class FixtureConnection {
   private pending?: (message: unknown) => void;
   private lifetimeTimer: ReturnType<typeof setTimeout>;
 
-  constructor(
-    private readonly native: Port,
-    private readonly onClose: () => void,
-  ) {
+  private readonly native: Port;
+  private readonly onClose: () => void;
+
+  constructor(native: Port, onClose: () => void) {
+    this.native = native;
+    this.onClose = onClose;
     this.lifetimeTimer = setTimeout(() => this.close(), connectionLifetime);
     native.onMessage.addListener((message) => {
       if (this.pending && this.alive()) this.pending(message);
@@ -204,6 +206,10 @@ export function installFixtureEnrollment(host: string, invalidate: () => void) {
           active.approved
         ) {
           const reply = await active.request('status', {});
+          if (current !== active || !active.approved || !active.alive()) {
+            active.close();
+            return;
+          }
           report({
             kind: reply?.ok
               ? 'unlocked'

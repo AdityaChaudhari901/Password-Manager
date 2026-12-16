@@ -900,3 +900,16 @@ The [runtime diagnosis below](#m35--signed-launch-runtime-diagnosis) resolved th
 | Guest cleanup | Snapshot restore exited 0. VirtualBox reports the VM saved at `Clean offline Windows guest` with networking, clipboard sharing, and drag-and-drop disabled. |
 
 **Next gate** — Review the installed adapter's authenticated channel to the single Rust vault owner. The design review covers binding the verified process principal to the live connection, revocation, and restart. [Installed vault connection gate](NATIVE_IPC.md#installed-vault-connection-decision-gate)
+
+## M3.5 — Retire stale extension status replies
+
+The synthetic extension worker rechecks the current connection, approval and lifetime after awaiting native status. The Node test drives the actual worker with simulated browser events. Explicit TypeScript imports and constructor fields allow Node 26 to load it directly.
+
+| Check | Result |
+| --- | --- |
+| `node --test tests/fixtures/native-status.test.mjs` | Before the guard, 1 failed with closed followed by unlocked. Afterward, 1 passed. A live request still returned unlocked. |
+| `pnpm.cmd test` and `node --test apps/browser-extension/native-fixture/protocol.test.mjs` | 27 and 7 passed respectively, zero failed or skipped. |
+| `pnpm.cmd lint` and `pnpm.cmd typecheck` | 62 files checked with no fixes. All three workspace type checks passed. |
+| `pnpm.cmd --filter browser-extension build` and Node WXT `build({mode:'development', browser, manifestVersion:3, outDir})` with a fresh fixture host | Default Chrome build and isolated Chrome and Edge development builds exited 0. No browser or VM run in this slice. |
+
+**Next** — Human review of the [installed status experiment](NATIVE_IPC.md#proposed-m35-installed-status-experiment). Installed authentication and live desktop vault status remain open. No trust, permission or registration changes.
