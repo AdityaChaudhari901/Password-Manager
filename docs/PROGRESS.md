@@ -884,4 +884,19 @@ Windows Setup installed Enterprise Evaluation 26H2 build 26300.9457 on the guest
 
 Guest shutdown and snapshot restore both exited 0. VirtualBox reports the VM saved at `Clean offline Windows guest`, before guest signing, browser fixture registration, and the test browser installations.
 
-**Next gate** — Diagnose the interval between package activation and loss of the native messaging stream using the synthetic probe. Re-run the installed Chrome and Edge acceptance after a supported resolution. The adapter stays fixture-only while the launch gate is open.
+The [runtime diagnosis below](#m35--signed-launch-runtime-diagnosis) resolved this launch failure.
+
+## M3.5 — Signed launch runtime diagnosis
+
+**Status** — The signed synthetic launch gate passed on the offline Windows 11 guest after installing Microsoft's x64 Visual C++ v14 Redistributable. The guest runbook now lists the runtime for this MSVC build of the probe. [Guest prerequisites](WINDOWS_DEV.md#verify-the-signed-probe-in-disposable-windows)
+
+| Check | Observed result |
+| --- | --- |
+| Redirected `ping` before runtime installation | The identical loose executable and signed execution alias both started, produced zero stdout bytes, and exited with `-1073741515` (`0xC0000135`, `STATUS_DLL_NOT_FOUND`). |
+| `dumpbin /dependents` on the packaged executable and guest file check | The executable imports `VCRUNTIME140.dll`. `dir %SystemRoot%\System32\vcruntime140.dll` reported `File Not Found` inside the guest. |
+| Redirected `ping` after runtime installation | Microsoft's signed x64 redistributable was version 14.52.37025.0. The same installed alias returned a valid `pong` over redirected streams and exited 0. |
+| Chrome Stable 159.0.8154.59 | Normal native messaging returned `pong`. The independent observer reported `{"package_identity":true,"app_container":true}` on the live process and exited 0 after the operator disconnected. |
+| Edge Stable 159.0.4402.55 | After an offline update, normal native messaging returned `pong`. The independent observer reported the same identity result and exited 0 after the operator disconnected. The bundled Edge 152.0.4191.66 also passed those checks with the runtime installed. |
+| Guest cleanup | Snapshot restore exited 0. VirtualBox reports the VM saved at `Clean offline Windows guest` with networking, clipboard sharing, and drag-and-drop disabled. |
+
+**Next gate** — Review the installed adapter's authenticated channel to the single Rust vault owner. The design review covers binding the verified process principal to the live connection, revocation, and restart. [Installed vault connection gate](NATIVE_IPC.md#installed-vault-connection-decision-gate)
