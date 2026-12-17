@@ -19,7 +19,7 @@ use windows_sys::Win32::{
 };
 
 pub(super) const NAME: &str = r"\\.\pipe\LOCAL\LocalFirst.PasswordManager.NativeProbe.Status";
-const FAMILY: &str = "LocalFirst.PasswordManager.NativeProbe_g87vd3j5prz1p";
+pub(super) const FAMILY: &str = "LocalFirst.PasswordManager.NativeProbe_g87vd3j5prz1p";
 const PACKAGE: &str = "LocalFirst.PasswordManager.NativeProbe_0.0.1.0_x64__g87vd3j5prz1p";
 
 fn deny(reason: &'static str) -> io::Error {

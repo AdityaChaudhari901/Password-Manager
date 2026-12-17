@@ -22,6 +22,8 @@ use serde_json::json;
 mod installed_pipe;
 #[cfg(windows)]
 mod launch_observation;
+#[cfg(all(windows, feature = "owner-compatibility"))]
+mod owner_compatibility;
 #[cfg(windows)]
 #[path = "../../windows_pipe.rs"]
 mod windows_pipe;
@@ -54,6 +56,13 @@ fn main() -> io::Result<()> {
     {
         let mut args = std::env::args_os().skip(1);
         let mode = args.next();
+        #[cfg(feature = "owner-compatibility")]
+        if mode.as_deref() == Some(std::ffi::OsStr::new("--check-vault-owner")) {
+            if args.next().is_some() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            return owner_compatibility::check();
+        }
         if cfg!(feature = "installed-status")
             && mode.as_deref() == Some(std::ffi::OsStr::new("--status-owner"))
             && args.next().is_none()
@@ -128,7 +137,11 @@ fn main() -> io::Result<()> {
             }
             return Ok(());
         }
-        if cfg!(feature = "installed-status") && installed_pipe::packaged()? {
+        if cfg!(any(
+            feature = "installed-status",
+            feature = "owner-compatibility"
+        )) && installed_pipe::packaged()?
+        {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
     }

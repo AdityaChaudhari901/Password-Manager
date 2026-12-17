@@ -125,6 +125,97 @@ mod tests {
     use super::*;
 
     #[test]
+    fn registered_window_retires_pending_status_across_lock_resume_and_destroy() {
+        use password_manager_vault_core::{
+            PrimaryVaultStatus, ProtectedVaultDirectory, SessionError,
+        };
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, SendMessageW, WS_POPUP,
+        };
+
+        struct TestWindow(HWND);
+        impl Drop for TestWindow {
+            fn drop(&mut self) {
+                // SAFETY: this test owns the hidden window on its creating thread.
+                unsafe { DestroyWindow(self.0) };
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = ProtectedVaultDirectory::open_or_create(&temp.path().join("fixture")).unwrap();
+        let owner = Arc::new(PrimaryVault::open(root).unwrap());
+        let sample = b"public lifecycle status fixture";
+        owner.create(sample).unwrap();
+        let mut session = 0;
+        // SAFETY: the session output is writable and STATIC is a predefined window class.
+        let window = unsafe {
+            assert_ne!(ProcessIdToSessionId(GetCurrentProcessId(), &mut session), 0);
+            let hwnd = CreateWindowExW(
+                0,
+                windows_sys::core::w!("STATIC"),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!hwnd.is_null(), "{}", std::io::Error::last_os_error());
+            let window = TestWindow(hwnd);
+            assert!(register(hwnd, Arc::clone(&owner)));
+            window
+        };
+        let notify = |message, parameter: u32, id: u32| {
+            // SAFETY: synchronous delivery targets only this test's live window.
+            unsafe { SendMessageW(window.0, message, parameter as WPARAM, id as LPARAM) };
+        };
+        owner.unlock(sample, owner.admission()).unwrap();
+        let pending = owner.admission();
+        notify(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, session ^ 1);
+        assert_eq!(owner.with_active_admission(pending, || true), Some(true));
+
+        notify(WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, session);
+        assert_eq!(owner.status(), PrimaryVaultStatus::Locked);
+        notify(WM_POWERBROADCAST, PBT_APMSUSPEND, 0);
+        notify(WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC, 0);
+        assert!(matches!(
+            owner.unlock(sample, owner.admission()),
+            Err(SessionError::Locked)
+        ));
+        notify(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, session);
+        assert_eq!(owner.status(), PrimaryVaultStatus::Locked);
+        owner.unlock(sample, owner.admission()).unwrap();
+        assert_eq!(owner.with_active_admission(pending, || true), None);
+
+        let resumed = owner.admission();
+        assert_eq!(owner.with_active_admission(resumed, || true), Some(true));
+        notify(WM_POWERBROADCAST, PBT_APMSUSPEND, 0);
+        assert_eq!(owner.status(), PrimaryVaultStatus::Locked);
+        assert!(matches!(
+            owner.unlock(sample, owner.admission()),
+            Err(SessionError::Locked)
+        ));
+        notify(WM_POWERBROADCAST, PBT_APMRESUMESUSPEND, 0);
+        assert_eq!(owner.status(), PrimaryVaultStatus::Locked);
+        owner.unlock(sample, owner.admission()).unwrap();
+        assert_eq!(owner.with_active_admission(resumed, || true), None);
+
+        let before_close = owner.admission();
+        assert_eq!(
+            owner.with_active_admission(before_close, || true),
+            Some(true)
+        );
+        drop(window);
+        assert_eq!(owner.status(), PrimaryVaultStatus::Locked);
+        assert_eq!(owner.with_active_admission(before_close, || true), None);
+    }
+
+    #[test]
     fn maps_power_and_current_session_messages() {
         let lock = WTS_SESSION_LOCK as WPARAM;
         assert_eq!(system_event(WM_WTSSESSION_CHANGE, lock, 3, 2), None);

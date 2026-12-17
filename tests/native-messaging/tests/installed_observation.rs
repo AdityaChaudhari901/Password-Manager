@@ -6,6 +6,8 @@ use std::process::{Command, Stdio};
 #[test]
 fn installed_pipe_roles_refuse_unpacked_execution_without_reply() -> io::Result<()> {
     for role in [
+        #[cfg(feature = "owner-compatibility")]
+        "--check-vault-owner",
         "--check-owner",
         "--check-adapter",
         #[cfg(feature = "installed-status")]
